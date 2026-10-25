@@ -325,8 +325,9 @@ function getZwiftIntervals(data, options) {
  * Normalizes raw workout data points to the canonical shape used by the
  * interval analysis ('Seconds' in milliseconds and 'FtpPercent' as a
  * percentage of FTP). TrainerRoad has changed the workout data format over
- * time; both the legacy format ('Seconds'/'FtpPercent') and the current
- * format ('tick' in seconds/'ftpPercent') are accepted.
+ * time; the legacy format ('Seconds'/'FtpPercent'), the camelCase format
+ * ('tick'/'ftpPercent') and the default PascalCase format
+ * ('Tick'/'FtpPercent') are all accepted. 'Tick' and 'tick' are in seconds.
  * @param {Array} rawData - The raw workout data points.
  * @return {Array} - The normalized workout data points.
  */
@@ -336,6 +337,7 @@ function normalizeWorkoutData(rawData) {
   }
   return rawData.map((point) => {
     const seconds = typeof point?.Seconds === 'number' ? point.Seconds :
+                    typeof point?.Tick === 'number' ? point.Tick * 1000 :
                     typeof point?.tick === 'number' ? point.tick * 1000 :
                     undefined;
     const ftpPercent = typeof point?.FtpPercent === 'number' ? point.FtpPercent :
@@ -478,7 +480,12 @@ async function downloadZWO() {
     ];
     for (const url of urls) {
       try {
-        const response = await fetch(url, {credentials: 'include'});
+        const response = await fetch(url, {
+          credentials: 'include',
+          // Request the same JSON casing the TrainerRoad web app uses.
+          // Both casings are parsed, but this keeps responses consistent.
+          headers: {'TrainerRoad-JsonFormat': 'camel-case'},
+        });
         if (response.ok) {
           return await response.json();
         }
