@@ -659,6 +659,28 @@ async function getTargetDate() {
 let icuStatusTimer;
 
 /**
+ * Constrains the text of the 'Add to intervals.icu' button: the text can
+ * take the same width as the button, and is shortened with an ellipsis
+ * where it would extend out of its container.
+ * @param {HTMLElement} button - The intervals button.
+ */
+function fitIcuText(button) {
+  const labelWidth = Number(button.dataset.labelWidth);
+  if (!labelWidth) {
+    return;
+  }
+  button.style.minWidth = `${labelWidth}px`;
+  // The allowed container is the line below the workout action buttons.
+  // The floating button keeps the maximum width set on it directly.
+  const line = button.parentElement;
+  const containerWidth = line && line !== document.body ?
+      line.parentElement?.clientWidth : 0;
+  if (containerWidth > 0) {
+    button.style.maxWidth = `${containerWidth}px`;
+  }
+}
+
+/**
  * Shows a transient status message on the 'Add to intervals.icu' button.
  * @param {string} text - The message to show.
  */
@@ -668,11 +690,13 @@ function setIcuStatus(text) {
     return;
   }
   button.textContent = text;
+  fitIcuText(button);
   clearTimeout(icuStatusTimer);
   icuStatusTimer = setTimeout(() => {
     if (!button.disabled) {
       setButtonContent(button, ICU_BUTTON_LABEL, INTERVALS_ICON,
           findAnchorButton());
+      fitIcuText(button);
     }
   }, 6000);
 }
@@ -688,6 +712,7 @@ function setIcuDone() {
     return;
   }
   button.textContent = 'Workout added to intervals.icu';
+  fitIcuText(button);
   button.disabled = true;
   button.style.color = 'gray';
 }
@@ -707,6 +732,7 @@ async function addToIcu() {
   }
   button.disabled = true;
   button.textContent = 'Adding to intervals.icu...';
+  fitIcuText(button);
   try {
     const account = await getIntervalsAccount();
     if (!account?.apiKey) {
@@ -895,6 +921,7 @@ function insertIcuButton(referenceButton) {
     line.appendChild(button);
     const buttonRow = zwoButton.parentElement;
     buttonRow.parentNode.insertBefore(line, buttonRow.nextSibling);
+    button.dataset.labelWidth = `${button.getBoundingClientRect().width}`;
     return;
   }
   // Floating fallback: stack below the floating ZWO button.
@@ -902,12 +929,15 @@ function insertIcuButton(referenceButton) {
       'position:fixed;right:1.5rem;bottom:1.5rem;' +
       'z-index:2147483647;padding:0.5rem 1rem;border:1px solid #fc783a;' +
       'border-radius:5px;background-color:#fff;color:#fc783a;' +
-      'font-weight:bold;cursor:pointer;';
+      'font-weight:bold;cursor:pointer;' +
+      'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;' +
+      'max-width:calc(100vw - 3rem);';
   const fallback = document.getElementById('ZWO-fallback');
   if (fallback) {
     fallback.style.bottom = '4.5rem';
   }
   document.body.appendChild(button);
+  button.dataset.labelWidth = `${button.getBoundingClientRect().width}`;
 }
 
 /**

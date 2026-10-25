@@ -4,3 +4,19 @@
   color: #fc783a; /* Changes the text color to orange */
   background-color: lightgrey; /* Changes the background to grey */
 }
+
+/* The intervals button keeps its text on one line, truncated with an
+   ellipsis when it would extend out of its container. The maximum width
+   is set in pixels by the script: a percentage would collapse the button
+   when the page computes intrinsic widths. */
+#ICU {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A disabled intervals button (while adding, or once the workout has
+   been added) cannot be clicked and shows no hover effect. */
+#ICU:disabled {
+  pointer-events: none;
+}

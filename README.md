@@ -51,8 +51,8 @@ the existing library workout is used.
 To set it up:
 
 1. Open the extension's intervals.icu account page (linked from the
-   conversion options, or just click the button to be redirected
-   there).
+   extension's settings in `about:addons`, or just click the button to
+   be redirected there).
 2. Enter your intervals.icu API key (from the intervals.icu settings
    page, Developer Settings) and click ‘Test’.
 3. Choose the workout folder where workouts will be saved and click
