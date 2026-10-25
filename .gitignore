@@ -1,6 +1,7 @@
 *~
 .DS_Store
 .eslintrc.json
+agent/
 node_modules/*
 package-lock.json
 package.json

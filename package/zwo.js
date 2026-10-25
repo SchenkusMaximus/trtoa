@@ -1,7 +1,7 @@
 /**
- * This is the content script for a Chrome extension.
+ * This is the content script for a Firefox extension.
  *
- * The script adds a 'ZWO' button next to the 'Open in App' button on a workout
+ * The script adds a 'ZWO' button to the workout action buttons on a workout
  * page on the TrainerRoad website. The 'ZWO' button triggers the download of
  * a .zwo file corresponding to the current TrainerRoad workout.
  */
@@ -322,6 +322,31 @@ function getZwiftIntervals(data, options) {
 
 
 /**
+ * Normalizes raw workout data points to the canonical shape used by the
+ * interval analysis ('Seconds' in milliseconds and 'FtpPercent' as a
+ * percentage of FTP). TrainerRoad has changed the workout data format over
+ * time; both the legacy format ('Seconds'/'FtpPercent') and the current
+ * format ('tick' in seconds/'ftpPercent') are accepted.
+ * @param {Array} rawData - The raw workout data points.
+ * @return {Array} - The normalized workout data points.
+ */
+function normalizeWorkoutData(rawData) {
+  if (!Array.isArray(rawData)) {
+    return [];
+  }
+  return rawData.map((point) => {
+    const seconds = typeof point?.Seconds === 'number' ? point.Seconds :
+                    typeof point?.tick === 'number' ? point.tick * 1000 :
+                    undefined;
+    const ftpPercent = typeof point?.FtpPercent === 'number' ? point.FtpPercent :
+                       typeof point?.ftpPercent === 'number' ? point.ftpPercent :
+                       undefined;
+    return {Seconds: seconds, FtpPercent: ftpPercent};
+  });
+}
+
+
+/**
  * Generates a Zwift workout file based on the provided workout and options.
  * @param {Object} workout - The workout object containing details
  *                           and intervals.
@@ -353,11 +378,12 @@ function generateZwiftWorkout(workout, options) {
    * @return {string} - The tag XML string.
    */
   function zoneToTag(zone) {
-    if (!zone?.Description) {
+    const description = zone?.description ?? zone?.Description;
+    if (!description) {
       console.log('Zone has no description');
       return '';
     }
-    return `\t\t<tag name="${zone.Description}"/>`;
+    return `\t\t<tag name="${description}"/>`;
   }
 
   /**
@@ -395,12 +421,20 @@ function generateZwiftWorkout(workout, options) {
     }
   }
 
-  const details = workout?.Details;
-  const name = details?.WorkoutName?.trimEnd() || 'Unnamed Workout';
-  const workoutDescription = `${htmlToText(details?.WorkoutDescription)}\n`;
-  const goalDescription = `${htmlToText(details?.GoalDescription)}\n`;
-  const tags = details?.Zones?.map(zoneToTag).join('\n');
-  const intervals = getZwiftIntervals(workout?.WorkoutData, options);
+  // TrainerRoad has renamed its payload fields over time (PascalCase to
+  // camelCase in 2026); accept both spellings.
+  const details = workout?.details ?? workout?.Details;
+  const name = (details?.workoutName ?? details?.WorkoutName)?.trimEnd() ||
+               'Unnamed Workout';
+  const workoutDescription =
+      `${htmlToText(details?.workoutDescription ??
+                    details?.WorkoutDescription)}\n`;
+  const goalDescription = `${htmlToText(details?.goalDescription ??
+                                        details?.GoalDescription)}\n`;
+  const zones = details?.zones ?? details?.Zones ?? [];
+  const tags = zones.map(zoneToTag).join('\n');
+  const rawData = workout?.workoutData ?? workout?.WorkoutData;
+  const intervals = getZwiftIntervals(normalizeWorkoutData(rawData), options);
   const segments = intervals.map(intervalToString).join('\n');
 
   const content = `<workout_file>\n` +
@@ -431,18 +465,29 @@ function generateZwiftWorkout(workout, options) {
  */
 async function downloadZWO() {
   /**
-   * Fetches workout details from the TrainerRoad workout API.
+   * Fetches workout details from the TrainerRoad workout API. TrainerRoad
+   * moved its API under /app in 2026; both locations are tried.
    * @param {string} workoutId - The ID of the workout.
    * @return {Promise<Object>} - A promise that resolves to the workout details.
    * @throws {Error} - If there is an error fetching the workout details.
    */
   async function fetchWorkoutDetails(workoutId) {
-    const url = `https://www.trainerroad.com/api/workoutdetails/${workoutId}`;
-    const response = await fetch(url, {credentials: 'include'});
-    if (!response.ok) {
-      throw new Error(`Error fetching ${url}; status: ${response.status}`);
+    const urls = [
+      `https://www.trainerroad.com/app/api/workoutdetails/${workoutId}`,
+      `https://www.trainerroad.com/api/workoutdetails/${workoutId}`,
+    ];
+    for (const url of urls) {
+      try {
+        const response = await fetch(url, {credentials: 'include'});
+        if (response.ok) {
+          return await response.json();
+        }
+        console.log(`Error fetching ${url}; status: ${response.status}`);
+      } catch (error) {
+        console.log(`Error fetching ${url}: `, error);
+      }
     }
-    return await response.json();
+    throw new Error(`Error fetching workout details for ${workoutId}`);
   }
 
   /**
@@ -462,7 +507,9 @@ async function downloadZWO() {
     downloadLink.click();
 
     document.body.removeChild(downloadLink);
-    URL.revokeObjectURL(url);
+    // Firefox may not have started the download yet when the click returns;
+    // revoke the object URL only after the download has had time to begin.
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
 
@@ -475,7 +522,7 @@ async function downloadZWO() {
       rampConversion: 'none',
       ouConversion: 'strict',
     };
-    const storedOptions = await chrome.storage.sync.get('options');
+    const storedOptions = await browser.storage.sync.get('options');
     const options = storedOptions.options || defaultOptions;
     const rampConversionValues = ['none', 'internal', 'all'];
     const ouConversionValues = ['strict', 'loose', 'none'];
@@ -492,7 +539,10 @@ async function downloadZWO() {
    * User feedback for ZWO button processing.
    */
   function beginProcessing() {
-    const zwoButton = document.getElementById('ZWO');
+    const zwoButton = getZwoButton();
+    if (!zwoButton) {
+      return;
+    }
     zwoButton.classList.add('processing');
     zwoButton.setAttribute('aria-busy', 'true');
     zwoButton.setAttribute('aria-label', 'Processing, please wait...');
@@ -503,7 +553,10 @@ async function downloadZWO() {
    * User feedback for the completion of ZWO button processing.
    */
   function endProcessing() {
-    const zwoButton = document.getElementById('ZWO');
+    const zwoButton = getZwoButton();
+    if (!zwoButton) {
+      return;
+    }
     zwoButton.classList.remove('processing');
     zwoButton.removeAttribute('aria-busy');
     zwoButton.setAttribute('aria-label', 'Download ZWO file');
@@ -513,9 +566,15 @@ async function downloadZWO() {
   beginProcessing();
   try {
     const options = await getOptions();
-    const workoutIdMatch = document.location.href.match(/\/(\d*)[^/]*$/);
+    // The workout ID is the numeric portion of the last URL path segment;
+    // query parameters and any name suffix are ignored.
+    const path = new URL(document.location.href).pathname;
+    const workoutIdMatch = path.match(/\/(\d+)(?:-[^/]*)?\/?$/);
+    if (!workoutIdMatch) {
+      throw new Error(`No workout ID found in ${document.location.href}`);
+    }
     const workoutDetails = await fetchWorkoutDetails(workoutIdMatch[1]);
-    const workout = workoutDetails?.Workout;
+    const workout = workoutDetails?.workout ?? workoutDetails?.Workout;
     const zwiftWorkout = generateZwiftWorkout(workout, options);
     downloadStringAsFile(zwiftWorkout.content, zwiftWorkout.filename);
   } catch (error) {
@@ -525,85 +584,140 @@ async function downloadZWO() {
 }
 
 /**
- * Adds a 'ZWO' button next to the 'Open in App' button, if it
- * exists. The 'Open in App' button is impossible to identify
- * directly, because its text is affected by i18n. However, we can
- * look for the 'Add to Calendar' button, which has a common
- * great-grandparent, and is unaffected by i18n.
- * @return {boolean} Returns true if the openInAppButton is found,
+ * Returns the 'ZWO' button currently in the document, if any. Both the
+ * button injected into the workout action buttons and the floating
+ * fallback button are recognized.
+ * @return {HTMLElement|null} - The ZWO button, or null if not present.
+ */
+function getZwoButton() {
+  return document.getElementById('ZWO') ??
+         document.getElementById('ZWO-fallback');
+}
+
+/**
+ * Adds a 'ZWO' button to the workout action buttons on a workout page.
+ * The buttons cannot be identified reliably by their CSS classes, because
+ * the styling is generated, so the action buttons are located by their
+ * label ('Add to Calendar', 'Schedule', 'Add to Favorites', or
+ * 'Open in App'), and the ZWO button is inserted right after the first
+ * match. Because the labels are affected by i18n and the page layout may
+ * change, a floating button serves as a last resort (see
+ * injectFallbackButton).
+ * @return {boolean} Returns true if the ZWO button is in place,
  *                   otherwise false.
  */
 function modifyButtons() {
   /**
-   * Returns the grandparent element of the given node.
-   * @param {HTMLElement} node - The node whose grandparent is to be retrieved.
-   * @return {HTMLElement|null} - The grandparent element, or null
-   *                               if it doesn't exist.
+   * Normalizes button label text for comparison.
+   * @param {string} text - The text to normalize.
+   * @return {string} - The normalized text.
    */
-  function grandParentElement(node) {
-    return node?.parentElement?.parentElement;
+  function normalizeLabel(text) {
+    return text.replace(/\s+/g, ' ').trim().toLowerCase();
   }
 
-  /**
-   * Finds the next sibling with a button descendent starting from a given node.
-   * @param {Element} startNode - The node to start the search from.
-   * @return {Element|null} - The next button element, or null if not found.
-   */
-  function findNextSiblingButton(startNode) {
-    let currentNode = startNode?.nextElementSibling;
-    while (currentNode) {
-      const button = currentNode.querySelector('button');
-      if (button) {
-        return button;
-      }
-      currentNode = currentNode.nextElementSibling;
-    }
-    return null;
-  }
-
+  const buttonLabels = ['Add to Calendar', 'Schedule',
+                        'Add to Favorites', 'Open in App'];
   const documentButtons = Array.from(document.querySelectorAll('button'));
-  const scheduleButton = documentButtons.find(function(button) {
-    return button.textContent.trim() === 'Add to Calendar';
-  });
-  const scheduleButtonGrandparent = grandParentElement(scheduleButton);
-  const openInAppButton = findNextSiblingButton(scheduleButtonGrandparent);
 
-  if (openInAppButton) {
-    const node = grandParentElement(openInAppButton);
-    const clone = node.cloneNode(true);
-    const clonedButton = clone.getElementsByTagName('button')[0];
-    const zwoButton = document.createElement('button');
-    zwoButton.textContent = zwoButton.id = 'ZWO';
-    zwoButton.className = openInAppButton.className;
-    zwoButton.setAttribute('aria-label', 'Download ZWO file');
-    zwoButton.addEventListener('click', () => {
-      downloadZWO();
-    });
-
-    clonedButton.parentNode.replaceChild(zwoButton, clonedButton);
-    node.parentNode.insertBefore(clone, null);
+  let anchorButton;
+  for (const label of buttonLabels) {
+    anchorButton = documentButtons.find((button) =>
+      normalizeLabel(button.textContent) === normalizeLabel(label));
+    if (anchorButton) {
+      break;
+    }
   }
-  return openInAppButton != null;
+
+  if (document.getElementById('ZWO')) {
+    // Already in place; the fallback button, if any, is obsolete.
+    document.getElementById('ZWO-fallback')?.remove();
+    return true;
+  }
+  if (!anchorButton) {
+    return false;
+  }
+
+  const zwoButton = document.createElement('button');
+  zwoButton.textContent = zwoButton.id = 'ZWO';
+  zwoButton.className = anchorButton.className;
+  zwoButton.setAttribute('aria-label', 'Download ZWO file');
+  zwoButton.addEventListener('click', () => {
+    downloadZWO();
+  });
+
+  anchorButton.parentNode.insertBefore(zwoButton, anchorButton.nextSibling);
+  document.getElementById('ZWO-fallback')?.remove();
+  return true;
 }
 
 /**
- * Mutation observer for monitoring DOM changes.
+ * Adds a floating 'ZWO' button to the page. It is used when the workout
+ * action buttons cannot be found, so that the export remains available
+ * even after a TrainerRoad page redesign.
+ */
+function injectFallbackButton() {
+  if (getZwoButton()) {
+    return;
+  }
+  const zwoButton = document.createElement('button');
+  zwoButton.textContent = zwoButton.id = 'ZWO-fallback';
+  zwoButton.setAttribute('aria-label', 'Download ZWO file');
+  zwoButton.style.cssText =
+      'position:fixed;right:1.5rem;bottom:1.5rem;' +
+      'z-index:2147483647;padding:0.5rem 1rem;border:1px solid #fc783a;' +
+      'border-radius:5px;background-color:#fff;color:#fc783a;' +
+      'font-weight:bold;cursor:pointer;';
+  zwoButton.addEventListener('click', () => {
+    downloadZWO();
+  });
+  document.body.appendChild(zwoButton);
+}
+
+/**
+ * Mutation observer for monitoring DOM changes. TrainerRoad is a single
+ * page application: the buttons can appear late, or be replaced when
+ * navigating between workouts, so the observer keeps running and
+ * re-injects the ZWO button as needed.
  * @type {MutationObserver}
  */
 const observer = new MutationObserver(() => {
-  try {
-    if (modifyButtons()) {
-      observer.disconnect();
-    }
-  } catch (error) {
-    console.log('DOM modification failed: ', error);
-    observer.disconnect();
-  }
+  scheduleButtonInjection();
 });
 
-document.addEventListener('DOMContentLoaded', function() {
-  // If the buttons are not modified, start observing the DOM.
-  if (!modifyButtons()) {
-    observer.observe(document, {childList: true, subtree: true});
+/**
+ * True while a button injection attempt is already scheduled.
+ * @type {boolean}
+ */
+let injectionScheduled = false;
+
+/**
+ * Debounces modifyButtons, to coalesce bursts of DOM mutations.
+ */
+function scheduleButtonInjection() {
+  if (injectionScheduled) {
+    return;
   }
+  injectionScheduled = true;
+  setTimeout(() => {
+    injectionScheduled = false;
+    try {
+      modifyButtons();
+    } catch (error) {
+      console.log('DOM modification failed: ', error);
+    }
+  }, 500);
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+  modifyButtons();
+  // Keep observing the DOM: the buttons may appear late, or be replaced
+  // when the single page application navigates.
+  observer.observe(document, {childList: true, subtree: true});
+  // If no anchor is found after a while, fall back to a floating button.
+  setTimeout(() => {
+    if (!getZwoButton()) {
+      injectFallbackButton();
+    }
+  }, 10000);
 });

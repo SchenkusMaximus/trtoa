@@ -1,5 +1,5 @@
 # trzwo
-Chrome extension: Zwift ZWO Download for TrainerRoad
+Firefox extension: Zwift ZWO Download for TrainerRoad
 
 A useful tool for cycling and triathlon enthusiasts who train with
 both TrainerRoad and Zwift. With a single click on the ‘ZWO’ button on
@@ -14,12 +14,21 @@ for more Zwift XP.
 
 Here’s how easy it is:
 
-1. Install this extension.
+1. Install this extension (see below).
 2. Visit your chosen workout on TrainerRoad.
 3. Use the ‘ZWO’ button to convert and download the workout.
 4. Place the file in your Zwift ‘Workouts’ folder, under your Zwift ID directory.
 
-User-configurable options (available from the extension's 'Details' page or by right-clicking the extension's icon in the toolbar, if you have it pinned):
+Installing in Firefox:
+
+1. Download or clone this repository.
+2. In Firefox, open `about:debugging`, choose ‘This Firefox’, click
+   ‘Load Temporary Add-on…’, and select `package/manifest.json`.
+3. Temporary add-ons must be reloaded after every Firefox restart. For a
+   permanent installation, the add-on must be signed through
+   <https://addons.mozilla.org>.
+
+User-configurable options (available from the extension's preferences in `about:addons`):
 1. Ramp to Steady-State Conversion:
     - None: Leave the ramps as found in the TrainerRoad workout.
     - Internal: Leave only warmup/cooldown ramps (if any).
@@ -43,6 +52,12 @@ Recent issues:
                 TrainerRoad workout files changed slightly.
 * 25 May 2024 - The ZWO button didn't appear, because the 'Schedule'
                 button was changed to 'Add to Calendar'.
+* 25 Oct 2026 - The ZWO button didn't appear and workout conversion
+                failed, because TrainerRoad redesigned its web app:
+                the action buttons were rearranged, the workout API
+                moved under '/app/api', and the workout payload fields
+                were renamed ('tick'/'ftpPercent' replaced
+                'Seconds'/'FtpPercent'). Also ported to Firefox.
 
 
 Not associated with TrainerRoad or Zwift.

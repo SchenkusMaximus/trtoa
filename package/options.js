@@ -2,7 +2,7 @@
  * options.js
  *
  * Handles the saving and restoration of user options.
- * Options are stored and retrieved from Chrome's synchronized storage,
+ * Options are stored and retrieved from Firefox's synchronized storage,
  * ensuring options are consistent across devices where the user is logged in.
  */
 
@@ -54,7 +54,7 @@ function sanitizeOptions(options) {
 }
 
 /**
- * Saves the options to Chrome storage.
+ * Saves the options to browser storage.
  */
 async function saveOptions() {
   /**
@@ -70,7 +70,7 @@ async function saveOptions() {
 
   const options = sanitizeOptions(optionsFromForm());
   try {
-    await chrome.storage.sync.set({options});
+    await browser.storage.sync.set({options});
     const status = document.createElement('div');
     status.textContent = 'Options saved.';
     console.log('Options saved:', options);
@@ -82,7 +82,7 @@ async function saveOptions() {
 }
 
 /**
- * Restores the options from Chrome storage.
+ * Restores the options from browser storage.
  */
 async function restoreOptions() {
   /**
@@ -90,7 +90,7 @@ async function restoreOptions() {
    * @return {Promise<Object>} The options object.
    */
   async function getOptions() {
-    const storedOptions = await chrome.storage.sync.get('options');
+    const storedOptions = await browser.storage.sync.get('options');
     const options = storedOptions.options || defaultOptions;
     return sanitizeOptions(options);
   }
@@ -110,13 +110,13 @@ async function restoreOptions() {
 
 /**
  * Restores the default options by removing the 'options' key from
- * chrome.storage.sync and then calling the restoreOptions function.
+ * browser.storage.sync and then calling the restoreOptions function.
  * @return {Promise<void>} A promise that resolves when the default
  *                          options are restored.
  */
 async function restoreDefaults() {
   try {
-    await chrome.storage.sync.remove('options');
+    await browser.storage.sync.remove('options');
     restoreOptions();
   } catch (error) {
     console.error('Error restoring default options:', error);
