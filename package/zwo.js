@@ -1,9 +1,9 @@
 /**
  * This is the content script for a Firefox extension.
  *
- * The script adds a 'ZWO' button to the workout action buttons on a workout
- * page on the TrainerRoad website. The 'ZWO' button triggers the download of
- * a .zwo file corresponding to the current TrainerRoad workout.
+ * The script adds an 'Export .zwo' button to the workout action buttons on a
+ * workout page on the TrainerRoad website. The button triggers the download
+ * of a .zwo file corresponding to the current TrainerRoad workout.
  */
 
 
@@ -670,8 +670,26 @@ function setIcuStatus(text) {
   button.textContent = text;
   clearTimeout(icuStatusTimer);
   icuStatusTimer = setTimeout(() => {
-    button.textContent = ICU_BUTTON_LABEL;
+    if (!button.disabled) {
+      setButtonContent(button, ICU_BUTTON_LABEL, INTERVALS_ICON,
+          findAnchorButton());
+    }
   }, 6000);
+}
+
+/**
+ * Shows the final state of the 'Add to intervals.icu' button: the workout
+ * has been added. The button becomes un-clickable and gray.
+ */
+function setIcuDone() {
+  clearTimeout(icuStatusTimer);
+  const button = document.getElementById(ICU_BUTTON_ID);
+  if (!button) {
+    return;
+  }
+  button.textContent = 'Workout added to intervals.icu';
+  button.disabled = true;
+  button.style.color = 'gray';
 }
 
 /**
@@ -684,7 +702,7 @@ function setIcuStatus(text) {
  */
 async function addToIcu() {
   const button = document.getElementById(ICU_BUTTON_ID);
-  if (!button) {
+  if (!button || button.disabled) {
     return;
   }
   button.disabled = true;
@@ -695,6 +713,7 @@ async function addToIcu() {
       // Not connected: open the extension's configuration page.
       await browser.runtime.sendMessage({type: 'intervals.openConfig'});
       setIcuStatus('Configure the intervals.icu account first.');
+      button.disabled = false;
       return;
     }
     // Only the workout name is fetched for the duplication check.
@@ -706,6 +725,7 @@ async function addToIcu() {
       throw new Error(response?.error || 'Workout lookup failed');
     }
     let workoutId = response.workoutId;
+    let zwiftWorkout;
     if (!response.found) {
       // Not in the folder yet: fetch the full workout and upload it.
       const trainerRoadId = getWorkoutId();
@@ -714,7 +734,7 @@ async function addToIcu() {
       }
       const workoutDetails = await fetchWorkoutDetails(trainerRoadId);
       const workout = workoutDetails?.workout ?? workoutDetails?.Workout;
-      const zwiftWorkout = generateZwiftWorkout(workout, await getOptions());
+      zwiftWorkout = generateZwiftWorkout(workout, await getOptions());
       response = await browser.runtime.sendMessage({
         type: 'intervals.uploadWorkout',
         name: name,
@@ -731,16 +751,19 @@ async function addToIcu() {
       workoutId: workoutId,
       name: name,
       date: date,
+      // The event carries the workout file when the workout was just
+      // generated; otherwise the background page exports the file of the
+      // library workout.
+      filename: zwiftWorkout?.filename,
+      content: zwiftWorkout?.content,
     });
     if (!response?.ok) {
       throw new Error(response?.error || 'Workout scheduling failed');
     }
-    setIcuStatus(response.status === 'alreadyScheduled' ?
-        `Already scheduled on ${date}.` : `Added to intervals.icu on ${date}.`);
+    setIcuDone();
   } catch (error) {
     console.log('intervals.icu export failure: ', error);
     setIcuStatus('intervals.icu: error (see console)');
-  } finally {
     button.disabled = false;
   }
 }
@@ -756,17 +779,97 @@ function getZwoButton() {
          document.getElementById('ZWO-fallback');
 }
 
+const ZWO_BUTTON_LABEL = 'Export .zwo';
 const ICU_BUTTON_ID = 'ICU';
 const ICU_BUTTON_LABEL = 'Add to intervals.icu';
 
+// Download icon, for the export button.
+const EXPORT_ICON =
+    '<svg width="16" height="16" viewBox="0 0 48 48" ' +
+    'xmlns="http://www.w3.org/2000/svg" aria-hidden="true" ' +
+    'focusable="false"><path clip-rule="evenodd" fill-rule="evenodd" ' +
+    'd="M24 4 34 14h-6v12h-8V14h-6ZM4 30h6v14H4Zm34 0h6v14h-6ZM10 38h28v6H10Z" ' +
+    'fill="#1d1d1d"></path></svg>';
+
+// Interval profile icon, for the intervals.icu button.
+const INTERVALS_ICON =
+    '<svg width="16" height="16" viewBox="0 0 48 48" ' +
+    'xmlns="http://www.w3.org/2000/svg" aria-hidden="true" ' +
+    'focusable="false"><path clip-rule="evenodd" fill-rule="evenodd" ' +
+    'd="M24 2A22 22 0 1 0 24 46A22 22 0 1 0 24 2ZM24 5.5A18.5 18.5 0 1 1 ' +
+    '24 42.5A18.5 18.5 0 1 1 24 5.5Z" fill="#1d1d1d"></path>' +
+    '<path d="M10 26L15 26L19 15L24 36L29 10L33 26L38 26" fill="none" ' +
+    'stroke="#1d1d1d" stroke-width="3.5" stroke-linecap="round" ' +
+    'stroke-linejoin="round"></path></svg>';
+
+/**
+ * Finds a workout action button, used to anchor the new buttons and to
+ * copy their styling. The buttons cannot be identified by their CSS
+ * classes, because the styling is generated, so they are located by their
+ * label. The labels are affected by i18n, which is why the floating
+ * fallback button exists (see injectFallbackButton).
+ * @return {HTMLElement|null} - The anchor button, or null if not found.
+ */
+function findAnchorButton() {
+  /**
+   * Normalizes button label text for comparison.
+   * @param {string} text - The text to normalize.
+   * @return {string} - The normalized text.
+   */
+  function normalizeLabel(text) {
+    return text.replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  const buttonLabels = ['Add to Calendar', 'Schedule',
+                        'Add to Favorites', 'Open in App'];
+  const documentButtons = Array.from(document.querySelectorAll('button'));
+  for (const label of buttonLabels) {
+    const button = documentButtons.find((candidate) =>
+      normalizeLabel(candidate.textContent) === normalizeLabel(label));
+    if (button) {
+      return button;
+    }
+  }
+  return null;
+}
+
+/**
+ * Fills a button with an icon and a label, using the same inner markup as
+ * the workout action buttons so the new buttons look like them.
+ * @param {HTMLElement} button - The button to fill.
+ * @param {string} label - The button label.
+ * @param {string} iconSvg - The icon markup.
+ * @param {HTMLElement} [referenceButton] - An action button whose icon
+ *                          wrapper classes are copied.
+ */
+function setButtonContent(button, label, iconSvg, referenceButton) {
+  button.textContent = '';
+  const display = document.createElement('span');
+  display.style.display = 'contents';
+  const iconWrapper = document.createElement('span');
+  const referenceWrapper = referenceButton?.querySelector('span span');
+  if (referenceWrapper) {
+    iconWrapper.className = referenceWrapper.className;
+  }
+  iconWrapper.innerHTML = iconSvg;
+  display.appendChild(iconWrapper);
+  display.appendChild(document.createTextNode(` ${label}`));
+  button.appendChild(display);
+}
+
 /**
  * Creates the 'Add to intervals.icu' button.
+ * @param {HTMLElement} [referenceButton] - An action button whose styling
+ *                          is copied.
  * @return {HTMLElement} - The new button.
  */
-function createIcuButton() {
+function createIcuButton(referenceButton) {
   const button = document.createElement('button');
   button.id = ICU_BUTTON_ID;
-  button.textContent = ICU_BUTTON_LABEL;
+  setButtonContent(button, ICU_BUTTON_LABEL, INTERVALS_ICON, referenceButton);
+  if (referenceButton) {
+    button.className = referenceButton.className;
+  }
   button.setAttribute('aria-label', 'Add the workout to intervals.icu');
   button.addEventListener('click', () => {
     addToIcu();
@@ -777,12 +880,14 @@ function createIcuButton() {
 /**
  * Places the 'Add to intervals.icu' button below the workout action
  * buttons, or below the floating fallback button when that is in use.
+ * @param {HTMLElement} [referenceButton] - An action button whose styling
+ *                          is copied.
  */
-function insertIcuButton() {
+function insertIcuButton(referenceButton) {
   if (document.getElementById(ICU_BUTTON_ID)) {
     return;
   }
-  const button = createIcuButton();
+  const button = createIcuButton(referenceButton);
   const zwoButton = document.getElementById('ZWO');
   if (zwoButton) {
     // A separate line below the workout action button row.
@@ -806,44 +911,22 @@ function insertIcuButton() {
 }
 
 /**
- * Adds a 'ZWO' button to the workout action buttons on a workout page.
- * The buttons cannot be identified reliably by their CSS classes, because
- * the styling is generated, so the action buttons are located by their
- * label ('Add to Calendar', 'Schedule', 'Add to Favorites', or
- * 'Open in App'), and the ZWO button is inserted right after the first
- * match. Because the labels are affected by i18n and the page layout may
- * change, a floating button serves as a last resort (see
- * injectFallbackButton).
+ * Adds an 'Export .zwo' button to the workout action buttons on a workout
+ * page, along with the 'Add to intervals.icu' button below them. The
+ * action buttons are located by their label (see findAnchorButton), and
+ * the new buttons are styled like them. Because the labels are affected
+ * by i18n and the page layout may change, floating buttons serve as a
+ * last resort (see injectFallbackButton).
  * @return {boolean} Returns true if the ZWO button is in place,
  *                   otherwise false.
  */
 function modifyButtons() {
-  /**
-   * Normalizes button label text for comparison.
-   * @param {string} text - The text to normalize.
-   * @return {string} - The normalized text.
-   */
-  function normalizeLabel(text) {
-    return text.replace(/\s+/g, ' ').trim().toLowerCase();
-  }
-
-  const buttonLabels = ['Add to Calendar', 'Schedule',
-                        'Add to Favorites', 'Open in App'];
-  const documentButtons = Array.from(document.querySelectorAll('button'));
-
-  let anchorButton;
-  for (const label of buttonLabels) {
-    anchorButton = documentButtons.find((button) =>
-      normalizeLabel(button.textContent) === normalizeLabel(label));
-    if (anchorButton) {
-      break;
-    }
-  }
+  const anchorButton = findAnchorButton();
 
   if (document.getElementById('ZWO')) {
     // Already in place; the fallback button, if any, is obsolete.
     document.getElementById('ZWO-fallback')?.remove();
-    insertIcuButton();
+    insertIcuButton(anchorButton);
     return true;
   }
   if (!anchorButton) {
@@ -851,7 +934,8 @@ function modifyButtons() {
   }
 
   const zwoButton = document.createElement('button');
-  zwoButton.textContent = zwoButton.id = 'ZWO';
+  zwoButton.id = 'ZWO';
+  setButtonContent(zwoButton, ZWO_BUTTON_LABEL, EXPORT_ICON, anchorButton);
   zwoButton.className = anchorButton.className;
   zwoButton.setAttribute('aria-label', 'Download ZWO file');
   zwoButton.addEventListener('click', () => {
@@ -863,7 +947,7 @@ function modifyButtons() {
   // The floating button pair, if any, is obsolete: place the intervals
   // button below the workout action button row.
   document.getElementById(ICU_BUTTON_ID)?.remove();
-  insertIcuButton();
+  insertIcuButton(anchorButton);
   return true;
 }
 
@@ -877,7 +961,8 @@ function injectFallbackButton() {
     return;
   }
   const zwoButton = document.createElement('button');
-  zwoButton.textContent = zwoButton.id = 'ZWO-fallback';
+  zwoButton.id = 'ZWO-fallback';
+  setButtonContent(zwoButton, ZWO_BUTTON_LABEL, EXPORT_ICON);
   zwoButton.setAttribute('aria-label', 'Download ZWO file');
   zwoButton.style.cssText =
       'position:fixed;right:1.5rem;bottom:1.5rem;' +

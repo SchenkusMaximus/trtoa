@@ -2,7 +2,7 @@
 Firefox extension: Zwift ZWO Download for TrainerRoad
 
 A useful tool for cycling and triathlon enthusiasts who train with
-both TrainerRoad and Zwift. With a single click on the ‘ZWO’ button on
+both TrainerRoad and Zwift. With a single click on the ‘Export .zwo’ button on
 any TrainerRoad workout page, your workout is converted to a ZWO file,
 ready to be used in Zwift. Once you move the downloaded file to your
 Zwift directory, it seamlessly integrates into your ‘Custom Workouts’
@@ -16,7 +16,7 @@ Here’s how easy it is:
 
 1. Install this extension (see below).
 2. Visit your chosen workout on TrainerRoad.
-3. Use the ‘ZWO’ button to convert and download the workout.
+3. Use the ‘Export .zwo’ button to convert and download the workout.
 4. Place the file in your Zwift ‘Workouts’ folder, under your Zwift ID directory.
 
 Installing in Firefox:

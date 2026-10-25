@@ -28,10 +28,10 @@ async function getAccount() {
  * @param {string} apiKey - The intervals.icu API key.
  * @param {string} path - The API path, e.g. '/athlete/0/workouts'.
  * @param {Object} [options] - Extra fetch options (method, body, ...).
- * @return {Promise<Object>} - The parsed JSON response.
+ * @return {Promise<Object>} - The API response.
  * @throws {Error} - If the request fails.
  */
-async function apiCall(apiKey, path, options = {}) {
+async function apiFetch(apiKey, path, options = {}) {
   const headers = {
     'Authorization': `Basic ${btoa(`API_KEY:${apiKey}`)}`,
     ...(options.body ? {'Content-Type': 'application/json'} : {}),
@@ -41,7 +41,31 @@ async function apiCall(apiKey, path, options = {}) {
   if (!response.ok) {
     throw new Error(`intervals.icu ${path}: HTTP ${response.status}`);
   }
-  return await response.json();
+  return response;
+}
+
+/**
+ * Calls an intervals.icu API endpoint and parses its JSON response.
+ * @param {string} apiKey - The intervals.icu API key.
+ * @param {string} path - The API path, e.g. '/athlete/0/workouts'.
+ * @param {Object} [options] - Extra fetch options (method, body, ...).
+ * @return {Promise<Object>} - The parsed JSON response.
+ * @throws {Error} - If the request fails.
+ */
+async function apiCall(apiKey, path, options = {}) {
+  return await (await apiFetch(apiKey, path, options)).json();
+}
+
+/**
+ * Calls an intervals.icu API endpoint that returns a file body.
+ * @param {string} apiKey - The intervals.icu API key.
+ * @param {string} path - The API path.
+ * @param {Object} [options] - Extra fetch options (method, body, ...).
+ * @return {Promise<string>} - The file contents.
+ * @throws {Error} - If the request fails.
+ */
+async function apiCallFile(apiKey, path, options = {}) {
+  return await (await apiFetch(apiKey, path, options)).text();
 }
 
 /**
@@ -115,16 +139,35 @@ async function uploadWorkout(name, filename, content) {
 }
 
 /**
+ * Exports a workout of the workout library as .zwo file contents. Used to
+ * give calendar events their workout without copying the workout again.
+ * @param {number} workoutId - The library workout id.
+ * @return {Promise<string>} - The .zwo file contents.
+ */
+async function exportLibraryWorkout(workoutId) {
+  const account = await getAccount();
+  const workout = await accountCall(`/athlete/0/workouts/${workoutId}`);
+  return await apiCallFile(account.apiKey, '/athlete/0/download-workout.zwo', {
+    method: 'POST',
+    body: JSON.stringify(workout),
+  });
+}
+
+/**
  * Schedules a library workout on the intervals.icu calendar. The event is
- * linked to the library workout (plan folder/workout), so intervals.icu
- * uses the workout selected in the library. An event for the same workout
- * on the same day is not duplicated.
+ * linked to the library workout (plan folder/workout) and carries the
+ * workout file, so it is not empty. When no file is given, the file of the
+ * library workout is used: the workout is not copied again. An event for
+ * the same workout on the same day is not duplicated.
  * @param {number} workoutId - The library workout id.
  * @param {string} name - The workout name.
  * @param {string} date - The day to schedule, as 'YYYY-MM-DD'.
+ * @param {string} [filename] - The name of the workout file.
+ * @param {string} [content] - The workout file contents (.zwo XML).
  * @return {Promise<Object>} - The scheduling status.
  */
-async function scheduleWorkout(workoutId, name, date) {
+async function scheduleWorkout(workoutId, name, date, filename, content) {
+  const account = await getAccount();
   const events = await accountCall(
       `/athlete/0/events?oldest=${date}&newest=${date}`);
   const wanted = name.trim().toLowerCase();
@@ -134,6 +177,12 @@ async function scheduleWorkout(workoutId, name, date) {
   if (existing) {
     return {status: 'alreadyScheduled', eventId: existing.id};
   }
+  const file = content !== undefined ?
+      {filename: filename, content: content} :
+      {
+        filename: `${name}.zwo`,
+        content: await exportLibraryWorkout(workoutId),
+      };
   const event = await accountCall('/athlete/0/events?upsertOnUid=false', {
     method: 'POST',
     body: JSON.stringify({
@@ -141,8 +190,10 @@ async function scheduleWorkout(workoutId, name, date) {
       type: 'Ride',
       name: name,
       start_date_local: `${date}T00:00:00`,
-      plan_folder_id: (await getAccount()).folderId,
+      plan_folder_id: account.folderId,
       plan_workout_id: workoutId,
+      filename: file.filename,
+      file_contents: file.content,
     }),
   });
   return {status: 'created', eventId: event.id};
@@ -178,7 +229,7 @@ async function handleMessage(message) {
         return {
           ok: true,
           ...(await scheduleWorkout(message.workoutId, message.name,
-              message.date)),
+              message.date, message.filename, message.content)),
         };
       case 'intervals.openConfig':
         await openConfigPage();
