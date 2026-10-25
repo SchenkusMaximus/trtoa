@@ -461,42 +461,76 @@ function generateZwiftWorkout(workout, options) {
 }
 
 /**
+ * Fetches workout details from the TrainerRoad workout API. TrainerRoad
+ * moved its API under /app in 2026; both locations are tried.
+ * @param {string} workoutId - The ID of the workout.
+ * @return {Promise<Object>} - A promise that resolves to the workout details.
+ * @throws {Error} - If there is an error fetching the workout details.
+ */
+async function fetchWorkoutDetails(workoutId) {
+  const urls = [
+    `https://www.trainerroad.com/app/api/workoutdetails/${workoutId}`,
+    `https://www.trainerroad.com/api/workoutdetails/${workoutId}`,
+  ];
+  for (const url of urls) {
+    try {
+      const response = await fetch(url, {
+        credentials: 'include',
+        // Request the same JSON casing the TrainerRoad web app uses.
+        // Both casings are parsed, but this keeps responses consistent.
+        headers: {'TrainerRoad-JsonFormat': 'camel-case'},
+      });
+      if (response.ok) {
+        return await response.json();
+      }
+      console.log(`Error fetching ${url}; status: ${response.status}`);
+    } catch (error) {
+      console.log(`Error fetching ${url}: `, error);
+    }
+  }
+  throw new Error(`Error fetching workout details for ${workoutId}`);
+}
+
+/**
+ * Retrieves the options from storage or returns default options.
+ * @return {Promise<Object>} The options object.
+ */
+async function getOptions() {
+  const defaultOptions = {
+    rampConversion: 'none',
+    ouConversion: 'strict',
+  };
+  const storedOptions = await browser.storage.sync.get('options');
+  const options = storedOptions.options || defaultOptions;
+  const rampConversionValues = ['none', 'internal', 'all'];
+  const ouConversionValues = ['strict', 'loose', 'none'];
+  options.rampConversion = rampConversionValues.
+      includes(options?.rampConversion) ?
+        options.rampConversion : defaultOptions.rampConversion;
+  options.ouConversion = ouConversionValues.
+      includes(options?.ouConversion) ?
+        options.ouConversion : defaultOptions.ouConversion;
+  return options;
+}
+
+/**
+ * Returns the workout ID in the page URL, or null when there is none.
+ * The ID is the numeric portion of the last URL path segment; query
+ * parameters and any name suffix are ignored.
+ * @return {string|null} - The workout ID.
+ */
+function getWorkoutId() {
+  const path = new URL(document.location.href).pathname;
+  const match = path.match(/\/(\d+)(?:-[^/]*)?\/?$/);
+  return match ? match[1] : null;
+}
+
+/**
  * Downloads the ZWO file for the current workout.
  * @return {Promise<void>} A promise that resolves when the ZWO file
  *                         is downloaded successfully.
  */
 async function downloadZWO() {
-  /**
-   * Fetches workout details from the TrainerRoad workout API. TrainerRoad
-   * moved its API under /app in 2026; both locations are tried.
-   * @param {string} workoutId - The ID of the workout.
-   * @return {Promise<Object>} - A promise that resolves to the workout details.
-   * @throws {Error} - If there is an error fetching the workout details.
-   */
-  async function fetchWorkoutDetails(workoutId) {
-    const urls = [
-      `https://www.trainerroad.com/app/api/workoutdetails/${workoutId}`,
-      `https://www.trainerroad.com/api/workoutdetails/${workoutId}`,
-    ];
-    for (const url of urls) {
-      try {
-        const response = await fetch(url, {
-          credentials: 'include',
-          // Request the same JSON casing the TrainerRoad web app uses.
-          // Both casings are parsed, but this keeps responses consistent.
-          headers: {'TrainerRoad-JsonFormat': 'camel-case'},
-        });
-        if (response.ok) {
-          return await response.json();
-        }
-        console.log(`Error fetching ${url}; status: ${response.status}`);
-      } catch (error) {
-        console.log(`Error fetching ${url}: `, error);
-      }
-    }
-    throw new Error(`Error fetching workout details for ${workoutId}`);
-  }
-
   /**
    * Downloads a string as a file.
    * @param {string} content - The content string to be downloaded.
@@ -519,28 +553,6 @@ async function downloadZWO() {
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
-
-  /**
-   * Retrieves the options from storage or returns default options.
-   * @return {Promise<Object>} The options object.
-   */
-  async function getOptions() {
-    const defaultOptions = {
-      rampConversion: 'none',
-      ouConversion: 'strict',
-    };
-    const storedOptions = await browser.storage.sync.get('options');
-    const options = storedOptions.options || defaultOptions;
-    const rampConversionValues = ['none', 'internal', 'all'];
-    const ouConversionValues = ['strict', 'loose', 'none'];
-    options.rampConversion = rampConversionValues.
-        includes(options?.rampConversion) ?
-          options.rampConversion : defaultOptions.rampConversion;
-    options.ouConversion = ouConversionValues.
-        includes(options?.ouConversion) ?
-          options.ouConversion : defaultOptions.ouConversion;
-    return options;
-  }
 
   /**
    * User feedback for ZWO button processing.
@@ -573,14 +585,11 @@ async function downloadZWO() {
   beginProcessing();
   try {
     const options = await getOptions();
-    // The workout ID is the numeric portion of the last URL path segment;
-    // query parameters and any name suffix are ignored.
-    const path = new URL(document.location.href).pathname;
-    const workoutIdMatch = path.match(/\/(\d+)(?:-[^/]*)?\/?$/);
-    if (!workoutIdMatch) {
+    const workoutId = getWorkoutId();
+    if (!workoutId) {
       throw new Error(`No workout ID found in ${document.location.href}`);
     }
-    const workoutDetails = await fetchWorkoutDetails(workoutIdMatch[1]);
+    const workoutDetails = await fetchWorkoutDetails(workoutId);
     const workout = workoutDetails?.workout ?? workoutDetails?.Workout;
     const zwiftWorkout = generateZwiftWorkout(workout, options);
     downloadStringAsFile(zwiftWorkout.content, zwiftWorkout.filename);
@@ -588,6 +597,152 @@ async function downloadZWO() {
     console.log('ZWO export failure: ', error);
   }
   endProcessing();
+}
+
+/**
+ * Returns the saved intervals.icu account, or null when not configured.
+ * @return {Promise<Object|null>} - The intervals.icu account.
+ */
+async function getIntervalsAccount() {
+  const stored = await browser.storage.sync.get('intervalsAccount');
+  return stored.intervalsAccount || null;
+}
+
+/**
+ * Returns the name of the workout shown on the current page. Only the
+ * name is read here: the intervals.icu duplication check needs nothing
+ * else from the page.
+ * @return {string} - The workout name.
+ */
+function getWorkoutName() {
+  const heading = document.querySelector('h1');
+  const name = (heading?.textContent ||
+      document.title.replace(/\s*-\s*TrainerRoad\s*$/, '')).trim();
+  return name || 'Unnamed Workout';
+}
+
+/**
+ * Returns the day to schedule the workout on, as 'YYYY-MM-DD': the day of
+ * the planned workout when the page comes from the TrainerRoad calendar,
+ * otherwise the current day.
+ * @return {Promise<string>} - The target day.
+ */
+async function getTargetDate() {
+  const plannedActivityId = new URL(document.location.href)
+      .searchParams.get('pa');
+  if (plannedActivityId) {
+    try {
+      const response = await fetch(
+          `https://www.trainerroad.com/app/api/calendar/` +
+          `plannedactivities/${plannedActivityId}`,
+          {credentials: 'include'});
+      if (response.ok) {
+        const date = (await response.json())?.date;
+        if (date?.year && date?.month && date?.day) {
+          return `${date.year}-${String(date.month).padStart(2, '0')}-` +
+                 `${String(date.day).padStart(2, '0')}`;
+        }
+      }
+    } catch (error) {
+      console.log('Planned date lookup failed: ', error);
+    }
+  }
+  const today = new Date();
+  return `${today.getFullYear()}-${String(today.getMonth() + 1)
+      .padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Timer of the transient status message shown on the intervals button.
+ * @type {number|undefined}
+ */
+let icuStatusTimer;
+
+/**
+ * Shows a transient status message on the 'Add to intervals.icu' button.
+ * @param {string} text - The message to show.
+ */
+function setIcuStatus(text) {
+  const button = document.getElementById(ICU_BUTTON_ID);
+  if (!button) {
+    return;
+  }
+  button.textContent = text;
+  clearTimeout(icuStatusTimer);
+  icuStatusTimer = setTimeout(() => {
+    button.textContent = ICU_BUTTON_LABEL;
+  }, 6000);
+}
+
+/**
+ * Adds the current workout to the configured folder of the intervals.icu
+ * workout library and schedules it on the intervals.icu calendar for the
+ * planned day. When a workout with the same name is already in the folder,
+ * it is not copied again: the existing library workout is scheduled.
+ * @return {Promise<void>} A promise that resolves when the workout has
+ *                         been added.
+ */
+async function addToIcu() {
+  const button = document.getElementById(ICU_BUTTON_ID);
+  if (!button) {
+    return;
+  }
+  button.disabled = true;
+  button.textContent = 'Adding to intervals.icu...';
+  try {
+    const account = await getIntervalsAccount();
+    if (!account?.apiKey) {
+      // Not connected: open the extension's configuration page.
+      await browser.runtime.sendMessage({type: 'intervals.openConfig'});
+      setIcuStatus('Configure the intervals.icu account first.');
+      return;
+    }
+    // Only the workout name is fetched for the duplication check.
+    const name = getWorkoutName();
+    const date = await getTargetDate();
+    let response = await browser.runtime.sendMessage(
+        {type: 'intervals.findWorkout', name: name});
+    if (!response?.ok) {
+      throw new Error(response?.error || 'Workout lookup failed');
+    }
+    let workoutId = response.workoutId;
+    if (!response.found) {
+      // Not in the folder yet: fetch the full workout and upload it.
+      const trainerRoadId = getWorkoutId();
+      if (!trainerRoadId) {
+        throw new Error('No workout ID found in the page URL');
+      }
+      const workoutDetails = await fetchWorkoutDetails(trainerRoadId);
+      const workout = workoutDetails?.workout ?? workoutDetails?.Workout;
+      const zwiftWorkout = generateZwiftWorkout(workout, await getOptions());
+      response = await browser.runtime.sendMessage({
+        type: 'intervals.uploadWorkout',
+        name: name,
+        filename: zwiftWorkout.filename,
+        content: zwiftWorkout.content,
+      });
+      if (!response?.ok) {
+        throw new Error(response?.error || 'Workout upload failed');
+      }
+      workoutId = response.workoutId;
+    }
+    response = await browser.runtime.sendMessage({
+      type: 'intervals.scheduleWorkout',
+      workoutId: workoutId,
+      name: name,
+      date: date,
+    });
+    if (!response?.ok) {
+      throw new Error(response?.error || 'Workout scheduling failed');
+    }
+    setIcuStatus(response.status === 'alreadyScheduled' ?
+        `Already scheduled on ${date}.` : `Added to intervals.icu on ${date}.`);
+  } catch (error) {
+    console.log('intervals.icu export failure: ', error);
+    setIcuStatus('intervals.icu: error (see console)');
+  } finally {
+    button.disabled = false;
+  }
 }
 
 /**
@@ -599,6 +754,55 @@ async function downloadZWO() {
 function getZwoButton() {
   return document.getElementById('ZWO') ??
          document.getElementById('ZWO-fallback');
+}
+
+const ICU_BUTTON_ID = 'ICU';
+const ICU_BUTTON_LABEL = 'Add to intervals.icu';
+
+/**
+ * Creates the 'Add to intervals.icu' button.
+ * @return {HTMLElement} - The new button.
+ */
+function createIcuButton() {
+  const button = document.createElement('button');
+  button.id = ICU_BUTTON_ID;
+  button.textContent = ICU_BUTTON_LABEL;
+  button.setAttribute('aria-label', 'Add the workout to intervals.icu');
+  button.addEventListener('click', () => {
+    addToIcu();
+  });
+  return button;
+}
+
+/**
+ * Places the 'Add to intervals.icu' button below the workout action
+ * buttons, or below the floating fallback button when that is in use.
+ */
+function insertIcuButton() {
+  if (document.getElementById(ICU_BUTTON_ID)) {
+    return;
+  }
+  const button = createIcuButton();
+  const zwoButton = document.getElementById('ZWO');
+  if (zwoButton) {
+    // A separate line below the workout action button row.
+    const line = document.createElement('div');
+    line.appendChild(button);
+    const buttonRow = zwoButton.parentElement;
+    buttonRow.parentNode.insertBefore(line, buttonRow.nextSibling);
+    return;
+  }
+  // Floating fallback: stack below the floating ZWO button.
+  button.style.cssText =
+      'position:fixed;right:1.5rem;bottom:1.5rem;' +
+      'z-index:2147483647;padding:0.5rem 1rem;border:1px solid #fc783a;' +
+      'border-radius:5px;background-color:#fff;color:#fc783a;' +
+      'font-weight:bold;cursor:pointer;';
+  const fallback = document.getElementById('ZWO-fallback');
+  if (fallback) {
+    fallback.style.bottom = '4.5rem';
+  }
+  document.body.appendChild(button);
 }
 
 /**
@@ -639,6 +843,7 @@ function modifyButtons() {
   if (document.getElementById('ZWO')) {
     // Already in place; the fallback button, if any, is obsolete.
     document.getElementById('ZWO-fallback')?.remove();
+    insertIcuButton();
     return true;
   }
   if (!anchorButton) {
@@ -655,6 +860,10 @@ function modifyButtons() {
 
   anchorButton.parentNode.insertBefore(zwoButton, anchorButton.nextSibling);
   document.getElementById('ZWO-fallback')?.remove();
+  // The floating button pair, if any, is obsolete: place the intervals
+  // button below the workout action button row.
+  document.getElementById(ICU_BUTTON_ID)?.remove();
+  insertIcuButton();
   return true;
 }
 
@@ -679,6 +888,7 @@ function injectFallbackButton() {
     downloadZWO();
   });
   document.body.appendChild(zwoButton);
+  insertIcuButton();
 }
 
 /**

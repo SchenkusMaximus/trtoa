@@ -2,7 +2,7 @@
   "manifest_version": 3,
 
   "name": "Zwift ZWO Download for TrainerRoad",
-  "version": "2026.10.25",
+  "version": "2026.10.25.1",
   "description": "Seamlessly convert and download TrainerRoad workouts for Zwift in one click",
 
   "browser_specific_settings": {
@@ -13,6 +13,10 @@
         "required": ["none"]
       }
     }
+  },
+
+  "background": {
+    "scripts": ["background.js"]
   },
 
   "options_ui": {
@@ -36,6 +40,10 @@
 
   "permissions": [
     "storage"
+  ],
+
+  "host_permissions": [
+    "https://intervals.icu/*"
   ]
 
 }
