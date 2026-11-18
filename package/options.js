@@ -12,6 +12,7 @@ const ID = {
   rampConversionDesc: 'rampConversionDesc',
   ouConversion: 'ouConversion',
   ouConversionDesc: 'ouConversionDesc',
+  pinOutsideSession: 'pinOutsideSession',
   saveButton: 'save',
   restoreDefaultsButton: 'restoreDefaults',
 };
@@ -31,6 +32,7 @@ const ouConversionDescription = {
 const defaultOptions = {
   rampConversion: 'none',
   ouConversion: 'strict',
+  pinOutsideSession: false,
 };
 
 
@@ -50,6 +52,7 @@ function sanitizeOptions(options) {
     console.log('Invalid ouConversion:', options?.ouConversion);
     options.ouConversion = defaultOptions.ouConversion;
   }
+  options.pinOutsideSession = options.pinOutsideSession === true;
   return options;
 }
 
@@ -65,6 +68,8 @@ async function saveOptions() {
     return {
       rampConversion: document.getElementById(ID.rampConversion).value,
       ouConversion: document.getElementById(ID.ouConversion).value,
+      pinOutsideSession:
+          document.getElementById(ID.pinOutsideSession).checked,
     };
   }
 
@@ -99,6 +104,8 @@ async function restoreOptions() {
     const options = await getOptions();
     document.getElementById(ID.rampConversion).value = options.rampConversion;
     document.getElementById(ID.ouConversion).value = options.ouConversion;
+    document.getElementById(ID.pinOutsideSession).checked =
+        options.pinOutsideSession;
     document.getElementById(ID.rampConversion)
         .dispatchEvent(new Event('change'));
     document.getElementById(ID.ouConversion).

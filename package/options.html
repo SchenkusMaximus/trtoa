@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Workout conversion options</title>
+    <title>Options</title>
     <style>
       input[type=number] {
         width: 50px;
@@ -31,7 +31,7 @@
     </style>
 </head>
 <body>
-  <h1>Workout conversion options</h1>
+  <h1>Options</h1>
 
   <div class="option-group">
     <label for="rampConversion">Ramp Conversion to Steady-State:</label>
@@ -51,6 +51,20 @@
       <option value="none">None</option>
     </select>
     <div id="ouConversionDesc" aria-live="polite">Description for Over-Under Conversion</div>
+  </div>
+
+  <div class="option-group">
+    <label for="pinOutsideSession">
+      <input type="checkbox" id="pinOutsideSession"
+             aria-describedby="pinOutsideSessionDesc">
+      Intervals.icu export: pin and switch to TrainerRoad Outside
+    </label>
+    <div id="pinOutsideSessionDesc" aria-live="polite">
+      When a TrainerRoad calendar session is added to intervals.icu, pin it
+      in TrainerRoad first and then switch it to the TrainerRoad Outside
+      version. Pinning first stops TrainerRoad AI from reprogramming the
+      session.
+    </div>
   </div>
 
   <p>

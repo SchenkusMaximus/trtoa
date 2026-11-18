@@ -499,6 +499,7 @@ async function getOptions() {
   const defaultOptions = {
     rampConversion: 'none',
     ouConversion: 'strict',
+    pinOutsideSession: false,
   };
   const storedOptions = await browser.storage.sync.get('options');
   const options = storedOptions.options || defaultOptions;
@@ -510,6 +511,7 @@ async function getOptions() {
   options.ouConversion = ouConversionValues.
       includes(options?.ouConversion) ?
         options.ouConversion : defaultOptions.ouConversion;
+  options.pinOutsideSession = options?.pinOutsideSession === true;
   return options;
 }
 
@@ -523,6 +525,15 @@ function getWorkoutId() {
   const path = new URL(document.location.href).pathname;
   const match = path.match(/\/(\d+)(?:-[^/]*)?\/?$/);
   return match ? match[1] : null;
+}
+
+/**
+ * Returns the planned activity ID in the page URL, or null when the page
+ * does not come from the TrainerRoad calendar.
+ * @return {string|null} - The planned activity ID.
+ */
+function getPlannedActivityId() {
+  return new URL(document.location.href).searchParams.get('pa');
 }
 
 /**
@@ -621,6 +632,8 @@ function getWorkoutName() {
   return name || 'Unnamed Workout';
 }
 
+const TRAINERROAD_API_BASE = 'https://www.trainerroad.com/app/api';
+
 /**
  * Returns the day to schedule the workout on, as 'YYYY-MM-DD': the day of
  * the planned workout when the page comes from the TrainerRoad calendar,
@@ -628,20 +641,14 @@ function getWorkoutName() {
  * @return {Promise<string>} - The target day.
  */
 async function getTargetDate() {
-  const plannedActivityId = new URL(document.location.href)
-      .searchParams.get('pa');
+  const plannedActivityId = getPlannedActivityId();
   if (plannedActivityId) {
     try {
-      const response = await fetch(
-          `https://www.trainerroad.com/app/api/calendar/` +
-          `plannedactivities/${plannedActivityId}`,
-          {credentials: 'include'});
-      if (response.ok) {
-        const date = (await response.json())?.date;
-        if (date?.year && date?.month && date?.day) {
-          return `${date.year}-${String(date.month).padStart(2, '0')}-` +
-                 `${String(date.day).padStart(2, '0')}`;
-        }
+      const plannedActivity = await fetchPlannedActivity(plannedActivityId);
+      const date = plannedActivity?.date ?? plannedActivity?.Date;
+      if (date?.year && date?.month && date?.day) {
+        return `${date.year}-${String(date.month).padStart(2, '0')}-` +
+               `${String(date.day).padStart(2, '0')}`;
       }
     } catch (error) {
       console.log('Planned date lookup failed: ', error);
@@ -650,6 +657,138 @@ async function getTargetDate() {
   const today = new Date();
   return `${today.getFullYear()}-${String(today.getMonth() + 1)
       .padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * TrainerRoad planned activity type of an Outside session.
+ * @type {number}
+ */
+const TR_OUTSIDE_TYPE = 1;
+
+/**
+ * TrainerRoad recommendation reason of a session selected by the athlete
+ * rather than by TrainerRoad AI.
+ * @type {number}
+ */
+const TR_ATHLETE_SELECTED_REASON = 37;
+
+/**
+ * Reads a cookie by name.
+ * @param {string} name - The cookie name.
+ * @return {string|null} - The decoded cookie value, or null when absent.
+ */
+function getCookie(name) {
+  const prefix = `${name}=`;
+  for (const cookie of document.cookie.split(';')) {
+    const trimmed = cookie.trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return null;
+}
+
+/**
+ * Calls a TrainerRoad API endpoint from the TrainerRoad page itself, so
+ * the session cookies are sent along. State-changing requests carry the
+ * same XSRF header as the requests of the TrainerRoad web app.
+ * @param {string} path - The API path, starting with a slash.
+ * @param {Object} [options] - Extra fetch options (method, body, ...).
+ * @return {Promise<Response>} - The response.
+ * @throws {Error} - If the request fails.
+ */
+async function trainerRoadFetch(path, options = {}) {
+  const headers = {
+    'TrainerRoad-JsonFormat': 'camel-case',
+    ...(options.body ? {'Content-Type': 'application/json'} : {}),
+    ...(options.headers || {}),
+  };
+  const xsrfToken = getCookie('XSRF-TOKEN');
+  if (xsrfToken) {
+    headers['X-XSRF-TOKEN'] = xsrfToken;
+  }
+  const response = await fetch(`${TRAINERROAD_API_BASE}${path}`, {
+    credentials: 'include',
+    ...options,
+    headers,
+  });
+  if (!response.ok) {
+    throw new Error(`TrainerRoad ${path}: HTTP ${response.status}`);
+  }
+  return response;
+}
+
+/**
+ * Fetches a planned activity of the TrainerRoad calendar.
+ * @param {string} plannedActivityId - The planned activity ID.
+ * @return {Promise<Object>} - The planned activity.
+ */
+async function fetchPlannedActivity(plannedActivityId) {
+  const response = await trainerRoadFetch(
+      `/calendar/plannedactivities/${plannedActivityId}`);
+  return await response.json();
+}
+
+/**
+ * Pins a planned activity of the TrainerRoad calendar. TrainerRoad AI does
+ * not update pinned sessions.
+ * @param {string} plannedActivityId - The planned activity ID.
+ * @return {Promise<void>}
+ */
+async function pinPlannedActivity(plannedActivityId) {
+  await trainerRoadFetch(
+      `/calendar/plannedactivities/${plannedActivityId}/pin`, {
+        method: 'PUT',
+        body: JSON.stringify({pinned: true}),
+      });
+}
+
+/**
+ * Switches a planned activity to its TrainerRoad Outside version. An
+ * activity that is already an Outside session is left alone.
+ * @param {string} plannedActivityId - The planned activity ID.
+ * @param {Object} plannedActivity - The planned activity.
+ * @param {string} date - The day of the activity, as 'YYYY-MM-DD'.
+ * @return {Promise<void>}
+ */
+async function setPlannedActivityOutside(plannedActivityId, plannedActivity,
+    date) {
+  const workout = plannedActivity.workout ?? plannedActivity.Workout;
+  if (!workout || workout.isOutside === true || workout.IsOutside === true) {
+    return;
+  }
+  const outsideWorkoutId =
+      workout.outsideEquivalentId ?? workout.OutsideEquivalentId;
+  if (!outsideWorkoutId) {
+    throw new Error('The workout has no TrainerRoad Outside version');
+  }
+  await trainerRoadFetch(
+      `/calendar/plannedactivities/${plannedActivityId}/workout`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          date: date,
+          isManualComplete: plannedActivity.manuallyCompleted ??
+              plannedActivity.ManuallyCompleted ?? false,
+          recommendationReason: TR_ATHLETE_SELECTED_REASON,
+          time: plannedActivity.timeOfDay ?? plannedActivity.TimeOfDay ?? null,
+          type: TR_OUTSIDE_TYPE,
+          workoutId: outsideWorkoutId,
+        }),
+      });
+}
+
+/**
+ * Pins a planned activity and then switches it to the TrainerRoad Outside
+ * version. The order matters: a pinned session is not reprogrammed by
+ * TrainerRoad AI when it is switched to Outside.
+ * @param {string} plannedActivityId - The planned activity ID.
+ * @param {string} date - The day of the activity, as 'YYYY-MM-DD'.
+ * @return {Promise<void>}
+ */
+async function pinAndSetOutside(plannedActivityId, date) {
+  const plannedActivity = await fetchPlannedActivity(plannedActivityId);
+  await pinPlannedActivity(plannedActivityId);
+  await setPlannedActivityOutside(plannedActivityId, plannedActivity, date);
 }
 
 /**
@@ -721,7 +860,9 @@ function setIcuDone() {
  * Adds the current workout to the configured folder of the intervals.icu
  * workout library and schedules it on the intervals.icu calendar for the
  * planned day. When a workout with the same name is already in the folder,
- * it is not copied again: the existing library workout is scheduled.
+ * it is not copied again: the existing library workout is scheduled. When
+ * the option is enabled, the TrainerRoad calendar session is pinned and
+ * then switched to its Outside version.
  * @return {Promise<void>} A promise that resolves when the workout has
  *                         been added.
  */
@@ -742,6 +883,7 @@ async function addToIcu() {
       button.disabled = false;
       return;
     }
+    const options = await getOptions();
     // Only the workout name is fetched for the duplication check.
     const name = getWorkoutName();
     const date = await getTargetDate();
@@ -760,7 +902,7 @@ async function addToIcu() {
       }
       const workoutDetails = await fetchWorkoutDetails(trainerRoadId);
       const workout = workoutDetails?.workout ?? workoutDetails?.Workout;
-      zwiftWorkout = generateZwiftWorkout(workout, await getOptions());
+      zwiftWorkout = generateZwiftWorkout(workout, options);
       response = await browser.runtime.sendMessage({
         type: 'intervals.uploadWorkout',
         name: name,
@@ -785,6 +927,17 @@ async function addToIcu() {
     });
     if (!response?.ok) {
       throw new Error(response?.error || 'Workout scheduling failed');
+    }
+    const plannedActivityId = getPlannedActivityId();
+    if (options.pinOutsideSession && plannedActivityId) {
+      try {
+        await pinAndSetOutside(plannedActivityId, date);
+      } catch (error) {
+        console.log('TrainerRoad calendar update failure: ', error);
+        setIcuStatus('Added to intervals.icu; TrainerRoad update failed.');
+        button.disabled = false;
+        return;
+      }
     }
     setIcuDone();
   } catch (error) {

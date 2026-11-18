@@ -37,6 +37,11 @@ User-configurable options (available from the extension's preferences in `about:
    - Strict: Each power target must match exactly when recognizing over-unders.
    - Loose: Some minor variation in power targets is allowed.
    - None: Leave the individual steady-state intervals alone.
+3. Intervals.icu export (off by default): when a session from the
+   TrainerRoad calendar is added to intervals.icu, pin the TrainerRoad
+   session and then switch it to the TrainerRoad Outside version. The
+   session is pinned first, so TrainerRoad AI does not reprogram it when
+   it is switched to Outside.
 
 Intervals.icu export (optional):
 
@@ -46,7 +51,9 @@ a folder of your intervals.icu workout library and schedules it on
 your intervals.icu calendar for the planned day (the current day when
 the page does not come from the TrainerRoad calendar). When a workout
 with the same name is already in the folder, it is not copied again:
-the existing library workout is used.
+the existing library workout is used. When the session comes from the
+TrainerRoad calendar and the corresponding option is enabled, the
+TrainerRoad session is also pinned and switched to its Outside version.
 
 To set it up:
 
