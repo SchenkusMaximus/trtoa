@@ -1,13 +1,13 @@
 {
   "manifest_version": 3,
 
-  "name": "Zwift ZWO Download for TrainerRoad",
-  "version": "2026.10.30.1",
-  "description": "Seamlessly convert and download TrainerRoad workouts for Zwift in one click",
+  "name": "trtoa (TrainerRoad to all)",
+  "version": "2026.11.18.1",
+  "description": "Export your TrainerRoad workouts to Zwift (.zwo) and intervals.icu",
 
   "browser_specific_settings": {
     "gecko": {
-      "id": "trzwo@addon.local",
+      "id": "trtoa@addon.local",
       "strict_min_version": "115.0",
       "data_collection_permissions": {
         "required": ["none"]
