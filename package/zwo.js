@@ -637,8 +637,10 @@ const TRAINERROAD_API_BASE = 'https://www.trainerroad.com/app/api';
 /**
  * Returns the day to schedule the workout on, as 'YYYY-MM-DD': the day of
  * the planned workout when the page comes from the TrainerRoad calendar,
- * otherwise the current day.
- * @return {Promise<string>} - The target day.
+ * otherwise the current day. Also returns the planned activity, so it can
+ * be reused instead of being fetched again.
+ * @return {Promise<Object>} - The target day and the planned activity (null
+ *                             when the page is not from the calendar).
  */
 async function getTargetDate() {
   const plannedActivityId = getPlannedActivityId();
@@ -647,16 +649,22 @@ async function getTargetDate() {
       const plannedActivity = await fetchPlannedActivity(plannedActivityId);
       const date = plannedActivity?.date ?? plannedActivity?.Date;
       if (date?.year && date?.month && date?.day) {
-        return `${date.year}-${String(date.month).padStart(2, '0')}-` +
-               `${String(date.day).padStart(2, '0')}`;
+        return {
+          date: `${date.year}-${String(date.month).padStart(2, '0')}-` +
+                `${String(date.day).padStart(2, '0')}`,
+          plannedActivity: plannedActivity,
+        };
       }
     } catch (error) {
       console.log('Planned date lookup failed: ', error);
     }
   }
   const today = new Date();
-  return `${today.getFullYear()}-${String(today.getMonth() + 1)
-      .padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  return {
+    date: `${today.getFullYear()}-${String(today.getMonth() + 1)
+        .padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`,
+    plannedActivity: null,
+  };
 }
 
 /**
@@ -783,12 +791,14 @@ async function setPlannedActivityOutside(plannedActivityId, plannedActivity,
  * TrainerRoad AI when it is switched to Outside.
  * @param {string} plannedActivityId - The planned activity ID.
  * @param {string} date - The day of the activity, as 'YYYY-MM-DD'.
+ * @param {Object} [plannedActivity] - The already fetched planned activity.
  * @return {Promise<void>}
  */
-async function pinAndSetOutside(plannedActivityId, date) {
-  const plannedActivity = await fetchPlannedActivity(plannedActivityId);
+async function pinAndSetOutside(plannedActivityId, date, plannedActivity) {
+  const activity = plannedActivity ??
+      await fetchPlannedActivity(plannedActivityId);
   await pinPlannedActivity(plannedActivityId);
-  await setPlannedActivityOutside(plannedActivityId, plannedActivity, date);
+  await setPlannedActivityOutside(plannedActivityId, activity, date);
 }
 
 /**
@@ -843,14 +853,15 @@ function setIcuStatus(text) {
 /**
  * Shows the final state of the 'Add to intervals.icu' button: the workout
  * has been added. The button becomes un-clickable and gray.
+ * @param {string} [label] - The final label to show.
  */
-function setIcuDone() {
+function setIcuDone(label = 'Workout added to intervals.icu') {
   clearTimeout(icuStatusTimer);
   const button = document.getElementById(ICU_BUTTON_ID);
   if (!button) {
     return;
   }
-  button.textContent = 'Workout added to intervals.icu';
+  button.textContent = label;
   fitIcuText(button);
   button.disabled = true;
   button.style.color = 'gray';
@@ -886,7 +897,7 @@ async function addToIcu() {
     const options = await getOptions();
     // Only the workout name is fetched for the duplication check.
     const name = getWorkoutName();
-    const date = await getTargetDate();
+    const {date, plannedActivity} = await getTargetDate();
     let response = await browser.runtime.sendMessage(
         {type: 'intervals.findWorkout', name: name});
     if (!response?.ok) {
@@ -914,7 +925,7 @@ async function addToIcu() {
       }
       workoutId = response.workoutId;
     }
-    response = await browser.runtime.sendMessage({
+    const scheduleResponse = await browser.runtime.sendMessage({
       type: 'intervals.scheduleWorkout',
       workoutId: workoutId,
       name: name,
@@ -925,21 +936,26 @@ async function addToIcu() {
       filename: zwiftWorkout?.filename,
       content: zwiftWorkout?.content,
     });
-    if (!response?.ok) {
-      throw new Error(response?.error || 'Workout scheduling failed');
+    if (!scheduleResponse?.ok) {
+      throw new Error(scheduleResponse?.error || 'Workout scheduling failed');
     }
+    // The TrainerRoad Outside switch can take many seconds, and TrainerRoad
+    // recomputes the plan while it runs. Report the intervals.icu result
+    // first, then update the TrainerRoad calendar in the background. Do not
+    // update a session that was already scheduled.
     const plannedActivityId = getPlannedActivityId();
-    if (options.pinOutsideSession && plannedActivityId) {
-      try {
-        await pinAndSetOutside(plannedActivityId, date);
-      } catch (error) {
-        console.log('TrainerRoad calendar update failure: ', error);
-        setIcuStatus('Added to intervals.icu; TrainerRoad update failed.');
-        button.disabled = false;
-        return;
-      }
+    const updateTrainerRoad = options.pinOutsideSession && plannedActivityId &&
+        scheduleResponse.status !== 'alreadyScheduled';
+    setIcuDone(updateTrainerRoad ?
+        'Workout added; updating TrainerRoad…' : undefined);
+    if (updateTrainerRoad) {
+      pinAndSetOutside(plannedActivityId, date, plannedActivity)
+          .then(() => setIcuDone())
+          .catch((error) => {
+            console.log('TrainerRoad calendar update failure: ', error);
+            setIcuStatus('Added to intervals.icu; TrainerRoad update failed.');
+          });
     }
-    setIcuDone();
   } catch (error) {
     console.log('intervals.icu export failure: ', error);
     setIcuStatus('intervals.icu: error (see console)');

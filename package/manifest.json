@@ -2,7 +2,7 @@
   "manifest_version": 3,
 
   "name": "trtoa (TrainerRoad to all)",
-  "version": "2026.11.18.1",
+  "version": "2026.11.27.1",
   "description": "Export your TrainerRoad workouts to Zwift (.zwo) and intervals.icu",
 
   "browser_specific_settings": {
