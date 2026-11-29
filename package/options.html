@@ -34,6 +34,18 @@
   <h1>Options</h1>
 
   <div class="option-group">
+    <label for="careerWorkoutAction">Default workout page action:</label>
+    <select id="careerWorkoutAction" aria-describedby="careerWorkoutActionDesc">
+      <option value="intervals">Add to intervals.icu (default)</option>
+      <option value="zwo">Export .zwo</option>
+      <option value="open">Open in App</option>
+    </select>
+    <div id="careerWorkoutActionDesc">
+      Choose what replaces Open in App on the Career page’s Today’s Workout card.
+    </div>
+  </div>
+
+  <div class="option-group">
     <label for="rampConversion">Ramp Conversion to Steady-State:</label>
     <select id="rampConversion" aria-describedby="rampConversionDesc">
       <option value="none">None</option>

@@ -1,5 +1,6 @@
 #ZWO.processing,
-#ZWO-fallback.processing {
+#ZWO-fallback.processing,
+#trtoa-career-zwo.processing {
   border: 1px solid #fc783a;
   color: #fc783a; /* Changes the text color to orange */
   background-color: lightgrey; /* Changes the background to grey */
@@ -9,7 +10,8 @@
    ellipsis when it would extend out of its container. The maximum width
    is set in pixels by the script: a percentage would collapse the button
    when the page computes intrinsic widths. */
-#ICU {
+#ICU,
+#trtoa-career-intervals {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -17,6 +19,16 @@
 
 /* A disabled intervals button (while adding, or once the workout has
    been added) cannot be clicked and shows no hover effect. */
-#ICU:disabled {
+#ICU:disabled,
+#trtoa-career-intervals:disabled {
   pointer-events: none;
+}
+
+#trtoa-career-intervals[title] {
+  min-width: 0;
+}
+
+/* Keep the native action in React's tree so it can be restored unchanged. */
+[data-trtoa-career-native-hidden] {
+  display: none !important;
 }

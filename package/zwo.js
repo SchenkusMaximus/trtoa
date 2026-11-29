@@ -1,9 +1,8 @@
 /**
  * This is the content script for a Firefox extension.
  *
- * The script adds an 'Export .zwo' button to the workout action buttons on a
- * workout page on the TrainerRoad website. The button triggers the download
- * of a .zwo file corresponding to the current TrainerRoad workout.
+ * The script adds export actions to TrainerRoad workout pages and optionally
+ * replaces the native Open in App action on the Career page's workout card.
  */
 
 
@@ -512,28 +511,26 @@ async function getOptions() {
       includes(options?.ouConversion) ?
         options.ouConversion : defaultOptions.ouConversion;
   options.pinOutsideSession = options?.pinOutsideSession === true;
+  options.careerWorkoutAction = sanitizeCareerWorkoutAction(
+      options.careerWorkoutAction);
   return options;
 }
 
-/**
- * Returns the workout ID in the page URL, or null when there is none.
- * The ID is the numeric portion of the last URL path segment; query
- * parameters and any name suffix are ignored.
- * @return {string|null} - The workout ID.
- */
-function getWorkoutId() {
-  const path = new URL(document.location.href).pathname;
-  const match = path.match(/\/(\d+)(?:-[^/]*)?\/?$/);
-  return match ? match[1] : null;
+function sanitizeCareerWorkoutAction(value) {
+  return ['intervals', 'zwo', 'open'].includes(value) ? value : 'intervals';
 }
 
 /**
- * Returns the planned activity ID in the page URL, or null when the page
- * does not come from the TrainerRoad calendar.
- * @return {string|null} - The planned activity ID.
+ * Returns the workout ID on a dedicated workout URL, or null otherwise.
+ * The ID is the numeric portion of the last URL path segment; query
+ * parameters and any name suffix are ignored.
+ * @param {URL} url - The URL to check.
+ * @return {string|null} - The workout ID.
  */
-function getPlannedActivityId() {
-  return new URL(document.location.href).searchParams.get('pa');
+function getWorkoutId(url) {
+  const match = url.pathname.match(
+      /^\/app\/cycling\/workouts?\/(\d+)(?:-[^/]*)?\/?$/);
+  return match?.[1] ?? null;
 }
 
 /**
@@ -541,7 +538,7 @@ function getPlannedActivityId() {
  * @return {Promise<void>} A promise that resolves when the ZWO file
  *                         is downloaded successfully.
  */
-async function downloadZWO() {
+async function downloadZWO(button, resolveWorkout) {
   /**
    * Downloads a string as a file.
    * @param {string} content - The content string to be downloaded.
@@ -565,49 +562,29 @@ async function downloadZWO() {
   }
 
 
-  /**
-   * User feedback for ZWO button processing.
-   */
-  function beginProcessing() {
-    const zwoButton = getZwoButton();
-    if (!zwoButton) {
-      return;
-    }
-    zwoButton.classList.add('processing');
-    zwoButton.setAttribute('aria-busy', 'true');
-    zwoButton.setAttribute('aria-label', 'Processing, please wait...');
-    zwoButton.setAttribute('disabled', 'true');
+  if (button.disabled) {
+    return;
   }
-
-  /**
-   * User feedback for the completion of ZWO button processing.
-   */
-  function endProcessing() {
-    const zwoButton = getZwoButton();
-    if (!zwoButton) {
-      return;
-    }
-    zwoButton.classList.remove('processing');
-    zwoButton.removeAttribute('aria-busy');
-    zwoButton.setAttribute('aria-label', 'Download ZWO file');
-    zwoButton.removeAttribute('disabled');
-  }
-
-  beginProcessing();
+  button.disabled = true;
+  button.classList.add('processing');
+  button.setAttribute('aria-busy', 'true');
+  button.setAttribute('aria-label', 'Processing, please wait...');
   try {
-    const options = await getOptions();
-    const workoutId = getWorkoutId();
-    if (!workoutId) {
-      throw new Error(`No workout ID found in ${document.location.href}`);
-    }
+    const [options, {workoutId}] = await Promise.all([
+      getOptions(), resolveWorkout(),
+    ]);
     const workoutDetails = await fetchWorkoutDetails(workoutId);
     const workout = workoutDetails?.workout ?? workoutDetails?.Workout;
     const zwiftWorkout = generateZwiftWorkout(workout, options);
     downloadStringAsFile(zwiftWorkout.content, zwiftWorkout.filename);
   } catch (error) {
     console.log('ZWO export failure: ', error);
+  } finally {
+    button.classList.remove('processing');
+    button.removeAttribute('aria-busy');
+    button.setAttribute('aria-label', ZWO_BUTTON_LABEL);
+    button.disabled = false;
   }
-  endProcessing();
 }
 
 /**
@@ -642,28 +619,30 @@ const TRAINERROAD_API_BASE = 'https://www.trainerroad.com/app/api';
  * @return {Promise<Object>} - The target day and the planned activity (null
  *                             when the page is not from the calendar).
  */
-async function getTargetDate() {
-  const plannedActivityId = getPlannedActivityId();
-  if (plannedActivityId) {
+async function getTargetDate(plannedActivityId, plannedActivity) {
+  if (plannedActivityId && !plannedActivity) {
     try {
-      const plannedActivity = await fetchPlannedActivity(plannedActivityId);
-      const date = plannedActivity?.date ?? plannedActivity?.Date;
-      if (date?.year && date?.month && date?.day) {
-        return {
-          date: `${date.year}-${String(date.month).padStart(2, '0')}-` +
-                `${String(date.day).padStart(2, '0')}`,
-          plannedActivity: plannedActivity,
-        };
-      }
+      plannedActivity = await fetchPlannedActivity(plannedActivityId);
     } catch (error) {
       console.log('Planned date lookup failed: ', error);
     }
+  }
+  const date = plannedActivity?.date ?? plannedActivity?.Date;
+  const year = date?.year ?? date?.Year;
+  const month = date?.month ?? date?.Month;
+  const day = date?.day ?? date?.Day;
+  if (year && month && day) {
+    return {
+      date: `${year}-${String(month).padStart(2, '0')}-` +
+            `${String(day).padStart(2, '0')}`,
+      plannedActivity,
+    };
   }
   const today = new Date();
   return {
     date: `${today.getFullYear()}-${String(today.getMonth() + 1)
         .padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`,
-    plannedActivity: null,
+    plannedActivity,
   };
 }
 
@@ -802,10 +781,10 @@ async function pinAndSetOutside(plannedActivityId, date, plannedActivity) {
 }
 
 /**
- * Timer of the transient status message shown on the intervals button.
- * @type {number|undefined}
+ * Transient status timers, scoped to each intervals button so navigation
+ * while exporting cannot update another workout's button.
  */
-let icuStatusTimer;
+const icuStatusTimers = new WeakMap();
 
 /**
  * Constrains the text of the 'Add to intervals.icu' button: the text can
@@ -831,38 +810,33 @@ function fitIcuText(button) {
 
 /**
  * Shows a transient status message on the 'Add to intervals.icu' button.
+ * @param {HTMLElement} button - The intervals button.
  * @param {string} text - The message to show.
  */
-function setIcuStatus(text) {
-  const button = document.getElementById(ICU_BUTTON_ID);
-  if (!button) {
-    return;
-  }
+function setIcuStatus(button, text) {
   button.textContent = text;
+  button.title = text;
+  button.setAttribute('aria-label', text);
   fitIcuText(button);
-  clearTimeout(icuStatusTimer);
-  icuStatusTimer = setTimeout(() => {
+  clearTimeout(icuStatusTimers.get(button));
+  icuStatusTimers.set(button, setTimeout(() => {
     if (!button.disabled) {
-      setButtonContent(button, ICU_BUTTON_LABEL, INTERVALS_ICON,
-          findAnchorButton());
+      button.removeAttribute('title');
+      button.setAttribute('aria-label', ICU_BUTTON_LABEL);
+      setButtonContent(button, ICU_BUTTON_LABEL, INTERVALS_ICON);
       fitIcuText(button);
     }
-  }, 6000);
+  }, 6000));
 }
 
 /**
  * Shows the final state of the 'Add to intervals.icu' button: the workout
  * has been added. The button becomes un-clickable and gray.
+ * @param {HTMLElement} button - The intervals button.
  * @param {string} [label] - The final label to show.
  */
-function setIcuDone(label = 'Workout added to intervals.icu') {
-  clearTimeout(icuStatusTimer);
-  const button = document.getElementById(ICU_BUTTON_ID);
-  if (!button) {
-    return;
-  }
-  button.textContent = label;
-  fitIcuText(button);
+function setIcuDone(button, label = 'Workout added to intervals.icu') {
+  setIcuStatus(button, label);
   button.disabled = true;
   button.style.color = 'gray';
 }
@@ -877,27 +851,41 @@ function setIcuDone(label = 'Workout added to intervals.icu') {
  * @return {Promise<void>} A promise that resolves when the workout has
  *                         been added.
  */
-async function addToIcu() {
-  const button = document.getElementById(ICU_BUTTON_ID);
-  if (!button || button.disabled) {
+async function addToIcu(button, resolveWorkout) {
+  if (button.disabled) {
     return;
   }
   button.disabled = true;
-  button.textContent = 'Adding to intervals.icu...';
-  fitIcuText(button);
+  setIcuStatus(button, 'Adding to intervals.icu...');
   try {
     const account = await getIntervalsAccount();
     if (!account?.apiKey) {
       // Not connected: open the extension's configuration page.
       await browser.runtime.sendMessage({type: 'intervals.openConfig'});
-      setIcuStatus('Configure the intervals.icu account first.');
+      setIcuStatus(button, 'Configure the intervals.icu account first.');
       button.disabled = false;
       return;
     }
-    const options = await getOptions();
-    // Only the workout name is fetched for the duplication check.
-    const name = getWorkoutName();
-    const {date, plannedActivity} = await getTargetDate();
+    const [options, context] = await Promise.all([getOptions(), resolveWorkout()]);
+    const {workoutId: trainerRoadId, plannedActivityId} = context;
+    const workoutFromDetails = async () => {
+      const details = await fetchWorkoutDetails(trainerRoadId);
+      return details?.workout ?? details?.Workout;
+    };
+    // Use the name supplied by the workout page or calendar session when
+    // available, so a duplicate does not require downloading workout data.
+    let workout;
+    let name = context.name;
+    if (!name) {
+      workout = await workoutFromDetails();
+      const details = workout?.details ?? workout?.Details;
+      name = (details?.workoutName ?? details?.WorkoutName)?.trim();
+      if (!name) {
+        throw new Error('No workout name found');
+      }
+    }
+    const {date, plannedActivity} = await getTargetDate(
+        plannedActivityId, context.plannedActivity);
     let response = await browser.runtime.sendMessage(
         {type: 'intervals.findWorkout', name: name});
     if (!response?.ok) {
@@ -907,12 +895,7 @@ async function addToIcu() {
     let zwiftWorkout;
     if (!response.found) {
       // Not in the folder yet: fetch the full workout and upload it.
-      const trainerRoadId = getWorkoutId();
-      if (!trainerRoadId) {
-        throw new Error('No workout ID found in the page URL');
-      }
-      const workoutDetails = await fetchWorkoutDetails(trainerRoadId);
-      const workout = workoutDetails?.workout ?? workoutDetails?.Workout;
+      workout ??= await workoutFromDetails();
       zwiftWorkout = generateZwiftWorkout(workout, options);
       response = await browser.runtime.sendMessage({
         type: 'intervals.uploadWorkout',
@@ -943,22 +926,21 @@ async function addToIcu() {
     // recomputes the plan while it runs. Report the intervals.icu result
     // first, then update the TrainerRoad calendar in the background. Do not
     // update a session that was already scheduled.
-    const plannedActivityId = getPlannedActivityId();
     const updateTrainerRoad = options.pinOutsideSession && plannedActivityId &&
         scheduleResponse.status !== 'alreadyScheduled';
-    setIcuDone(updateTrainerRoad ?
+    setIcuDone(button, updateTrainerRoad ?
         'Workout added; updating TrainerRoad…' : undefined);
     if (updateTrainerRoad) {
       pinAndSetOutside(plannedActivityId, date, plannedActivity)
-          .then(() => setIcuDone())
+          .then(() => setIcuDone(button))
           .catch((error) => {
             console.log('TrainerRoad calendar update failure: ', error);
-            setIcuStatus('Added to intervals.icu; TrainerRoad update failed.');
+            setIcuStatus(button, 'Added to intervals.icu; TrainerRoad update failed.');
           });
     }
   } catch (error) {
     console.log('intervals.icu export failure: ', error);
-    setIcuStatus('intervals.icu: error (see console)');
+    setIcuStatus(button, 'intervals.icu: error (see console)');
     button.disabled = false;
   }
 }
@@ -977,6 +959,9 @@ function getZwoButton() {
 const ZWO_BUTTON_LABEL = 'Export .zwo';
 const ICU_BUTTON_ID = 'ICU';
 const ICU_BUTTON_LABEL = 'Add to intervals.icu';
+const CAREER_CARD_SELECTOR = '[aria-labelledby="career-next-activity-heading"]';
+const CAREER_NATIVE_HIDDEN = 'data-trtoa-career-native-hidden';
+const PLANNED_ACTIVITY_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 // Download icon, for the export button.
 const EXPORT_ICON =
@@ -997,29 +982,22 @@ const INTERVALS_ICON =
     'stroke="#1d1d1d" stroke-width="3.5" stroke-linecap="round" ' +
     'stroke-linejoin="round"></path></svg>';
 
+function normalizeLabel(text) {
+  return text.replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
 /**
- * Finds a workout action button, used to anchor the new buttons and to
- * copy their styling. The buttons cannot be identified by their CSS
- * classes, because the styling is generated, so they are located by their
- * label. The labels are affected by i18n, which is why the floating
- * fallback button exists (see injectFallbackButton).
- * @return {HTMLElement|null} - The anchor button, or null if not found.
+ * Finds a workout action button to anchor and style the exports. TrainerRoad
+ * generates its CSS classes, so use the label. If it can't be found (e.g. in
+ * another language), the export buttons will float (see injectFallbackButton).
  */
 function findAnchorButton() {
-  /**
-   * Normalizes button label text for comparison.
-   * @param {string} text - The text to normalize.
-   * @return {string} - The normalized text.
-   */
-  function normalizeLabel(text) {
-    return text.replace(/\s+/g, ' ').trim().toLowerCase();
-  }
-
   const buttonLabels = ['Add to Calendar', 'Schedule',
                         'Add to Favorites', 'Open in App'];
   const documentButtons = Array.from(document.querySelectorAll('button'));
   for (const label of buttonLabels) {
     const button = documentButtons.find((candidate) =>
+      !candidate.closest(CAREER_CARD_SELECTOR) &&
       normalizeLabel(candidate.textContent) === normalizeLabel(label));
     if (button) {
       return button;
@@ -1046,29 +1024,29 @@ function setButtonContent(button, label, iconSvg, referenceButton) {
   if (referenceWrapper) {
     iconWrapper.className = referenceWrapper.className;
   }
-  iconWrapper.innerHTML = iconSvg;
+  const icon = new DOMParser().parseFromString(iconSvg, 'image/svg+xml');
+  iconWrapper.appendChild(document.importNode(icon.documentElement, true));
   display.appendChild(iconWrapper);
   display.appendChild(document.createTextNode(` ${label}`));
   button.appendChild(display);
 }
 
 /**
- * Creates the 'Add to intervals.icu' button.
- * @param {HTMLElement} [referenceButton] - An action button whose styling
- *                          is copied.
- * @return {HTMLElement} - The new button.
+ * Creates an export button, styled like the native action when available.
  */
-function createIcuButton(referenceButton) {
+function createExportButton(action, resolveWorkout, referenceButton) {
+  const isZwo = action === 'zwo';
+  const label = isZwo ? ZWO_BUTTON_LABEL : ICU_BUTTON_LABEL;
   const button = document.createElement('button');
-  button.id = ICU_BUTTON_ID;
-  setButtonContent(button, ICU_BUTTON_LABEL, INTERVALS_ICON, referenceButton);
+  button.type = 'button';
+  setButtonContent(button, label, isZwo ? EXPORT_ICON : INTERVALS_ICON,
+      referenceButton);
   if (referenceButton) {
     button.className = referenceButton.className;
   }
-  button.setAttribute('aria-label', 'Add the workout to intervals.icu');
-  button.addEventListener('click', () => {
-    addToIcu();
-  });
+  button.setAttribute('aria-label', label);
+  const run = isZwo ? downloadZWO : addToIcu;
+  button.addEventListener('click', () => run(button, resolveWorkout));
   return button;
 }
 
@@ -1078,15 +1056,17 @@ function createIcuButton(referenceButton) {
  * @param {HTMLElement} [referenceButton] - An action button whose styling
  *                          is copied.
  */
-function insertIcuButton(referenceButton) {
+function insertIcuButton(resolveWorkout, referenceButton) {
   if (document.getElementById(ICU_BUTTON_ID)) {
     return;
   }
-  const button = createIcuButton(referenceButton);
+  const button = createExportButton('intervals', resolveWorkout, referenceButton);
+  button.id = ICU_BUTTON_ID;
   const zwoButton = document.getElementById('ZWO');
   if (zwoButton) {
     // A separate line below the workout action button row.
     const line = document.createElement('div');
+    line.id = 'trtoa-workout-intervals-row';
     line.appendChild(button);
     const buttonRow = zwoButton.parentElement;
     buttonRow.parentNode.insertBefore(line, buttonRow.nextSibling);
@@ -1119,34 +1099,29 @@ function insertIcuButton(referenceButton) {
  * @return {boolean} Returns true if the ZWO button is in place,
  *                   otherwise false.
  */
-function modifyButtons() {
-  const anchorButton = findAnchorButton();
-
+function modifyWorkoutButtons(resolveWorkout) {
   if (document.getElementById('ZWO')) {
     // Already in place; the fallback button, if any, is obsolete.
     document.getElementById('ZWO-fallback')?.remove();
-    insertIcuButton(anchorButton);
+    if (!document.getElementById(ICU_BUTTON_ID)) {
+      insertIcuButton(resolveWorkout, findAnchorButton());
+    }
     return true;
   }
+  const anchorButton = findAnchorButton();
   if (!anchorButton) {
     return false;
   }
 
-  const zwoButton = document.createElement('button');
+  const zwoButton = createExportButton('zwo', resolveWorkout, anchorButton);
   zwoButton.id = 'ZWO';
-  setButtonContent(zwoButton, ZWO_BUTTON_LABEL, EXPORT_ICON, anchorButton);
-  zwoButton.className = anchorButton.className;
-  zwoButton.setAttribute('aria-label', 'Download ZWO file');
-  zwoButton.addEventListener('click', () => {
-    downloadZWO();
-  });
 
   anchorButton.parentNode.insertBefore(zwoButton, anchorButton.nextSibling);
   document.getElementById('ZWO-fallback')?.remove();
   // The floating button pair, if any, is obsolete: place the intervals
   // button below the workout action button row.
-  document.getElementById(ICU_BUTTON_ID)?.remove();
-  insertIcuButton(anchorButton);
+  removeWorkoutIntervalsButton();
+  insertIcuButton(resolveWorkout, anchorButton);
   return true;
 }
 
@@ -1155,70 +1130,156 @@ function modifyButtons() {
  * action buttons cannot be found, so that the export remains available
  * even after a TrainerRoad page redesign.
  */
-function injectFallbackButton() {
-  if (getZwoButton()) {
-    return;
-  }
-  const zwoButton = document.createElement('button');
+function injectFallbackButton(resolveWorkout) {
+  const zwoButton = createExportButton('zwo', resolveWorkout);
   zwoButton.id = 'ZWO-fallback';
-  setButtonContent(zwoButton, ZWO_BUTTON_LABEL, EXPORT_ICON);
-  zwoButton.setAttribute('aria-label', 'Download ZWO file');
   zwoButton.style.cssText =
       'position:fixed;right:1.5rem;bottom:1.5rem;' +
       'z-index:2147483647;padding:0.5rem 1rem;border:1px solid #fc783a;' +
       'border-radius:5px;background-color:#fff;color:#fc783a;' +
       'font-weight:bold;cursor:pointer;';
-  zwoButton.addEventListener('click', () => {
-    downloadZWO();
-  });
   document.body.appendChild(zwoButton);
-  insertIcuButton();
+  insertIcuButton(resolveWorkout);
 }
 
-/**
- * Mutation observer for monitoring DOM changes. TrainerRoad is a single
- * page application: the buttons can appear late, or be replaced when
- * navigating between workouts, so the observer keeps running and
- * re-injects the ZWO button as needed.
- * @type {MutationObserver}
- */
-const observer = new MutationObserver(() => {
-  scheduleButtonInjection();
-});
+function removeWorkoutIntervalsButton() {
+  document.getElementById('trtoa-workout-intervals-row')?.remove();
+  document.getElementById(ICU_BUTTON_ID)?.remove();
+}
 
-/**
- * True while a button injection attempt is already scheduled.
- * @type {boolean}
- */
-let injectionScheduled = false;
+// TrainerRoad's Career card links to the planned-activity drawer rather
+// than a cycling workout URL. Support both link forms without opening either.
+function getCareerWorkoutTarget(link) {
+  const url = new URL(link.href);
+  if (url.origin !== location.origin) {
+    return null;
+  }
+  const workoutId = getWorkoutId(url);
+  const activity = url.pathname.match(
+      /^\/app\/career\/[^/]+\/edit\/workout\/([^/]+)\/?$/);
+  const pa = workoutId ? url.searchParams.get('pa') : activity?.[1];
+  const plannedActivityId = PLANNED_ACTIVITY_ID.test(pa ?? '') ? pa : null;
+  return workoutId || plannedActivityId ? {workoutId, plannedActivityId} : null;
+}
 
-/**
- * Debounces modifyButtons, to coalesce bursts of DOM mutations.
- */
-function scheduleButtonInjection() {
-  if (injectionScheduled) {
+async function resolveCareerWorkout(target) {
+  if (target.workoutId) {
+    return target;
+  }
+  const plannedActivity = await fetchPlannedActivity(target.plannedActivityId);
+  const workout = plannedActivity?.workout ?? plannedActivity?.Workout;
+  const workoutId = String(workout?.id ?? workout?.Id ?? '');
+  if (!/^[1-9]\d*$/.test(workoutId)) {
+    throw new Error('No TrainerRoad workout found for this calendar session');
+  }
+  return {
+    ...target,
+    workoutId,
+    plannedActivity,
+    name: (workout.name ?? workout.Name)?.trim(),
+  };
+}
+
+let careerWorkoutAction;
+let careerReplacement;
+
+function updateCareerButton(onCareerPage) {
+  if (!onCareerPage && !careerReplacement) {
     return;
   }
-  injectionScheduled = true;
-  setTimeout(() => {
-    injectionScheduled = false;
-    try {
-      modifyButtons();
-    } catch (error) {
-      console.log('DOM modification failed: ', error);
-    }
-  }, 500);
+  const heading = onCareerPage && careerWorkoutAction &&
+      careerWorkoutAction !== 'open' &&
+      document.getElementById('career-next-activity-heading');
+  const card = heading &&
+      normalizeLabel(heading.textContent) === "today's workout" &&
+      heading.closest(CAREER_CARD_SELECTOR);
+  const native = card && [...card.querySelectorAll('button')].find((button) =>
+    normalizeLabel(button.textContent) === 'open in app');
+  const link = native && !native.disabled &&
+      native.getAttribute('aria-busy') !== 'true' &&
+      [...native.parentElement.querySelectorAll('a[href]')].find((anchor) =>
+        normalizeLabel(anchor.textContent) === 'view details');
+  const target = link && getCareerWorkoutTarget(link);
+  const key = target && `${careerWorkoutAction}:${target.workoutId}:${target.plannedActivityId}`;
+  if (key && careerReplacement?.key === key &&
+      careerReplacement.native === native && careerReplacement.button.isConnected) {
+    return;
+  }
+  if (careerReplacement) {
+    careerReplacement.native.removeAttribute(CAREER_NATIVE_HIDDEN);
+    careerReplacement.button.remove();
+    careerReplacement = null;
+  }
+  if (target) {
+    const button = createExportButton(careerWorkoutAction,
+        () => resolveCareerWorkout(target), native);
+    button.id = `trtoa-career-${careerWorkoutAction}`;
+    native.after(button);
+    native.setAttribute(CAREER_NATIVE_HIDDEN, '');
+    careerReplacement = {key, native, button};
+  }
 }
 
-document.addEventListener('DOMContentLoaded', function() {
-  modifyButtons();
-  // Keep observing the DOM: the buttons may appear late, or be replaced
-  // when the single page application navigates.
-  observer.observe(document, {childList: true, subtree: true});
-  // If no anchor is found after a while, fall back to a floating button.
-  setTimeout(() => {
-    if (!getZwoButton()) {
-      injectFallbackButton();
+let workoutPageKey = null;
+let workoutFallbackTimer;
+
+function updatePageButtons() {
+  const url = new URL(location.href);
+  const workoutId = getWorkoutId(url);
+  const pa = url.searchParams.get('pa');
+  const plannedActivityId = PLANNED_ACTIVITY_ID.test(pa ?? '') ? pa : null;
+  const key = workoutId ? `${url.pathname}:${plannedActivityId}` : null;
+  const resolveWorkout = () => ({
+    workoutId,
+    plannedActivityId,
+    name: getWorkoutName(),
+  });
+  if (key !== workoutPageKey) {
+    workoutPageKey = key;
+    clearTimeout(workoutFallbackTimer);
+    getZwoButton()?.remove();
+    removeWorkoutIntervalsButton();
+    if (key) {
+      workoutFallbackTimer = setTimeout(() => {
+        updatePageButtons();
+        if (key === workoutPageKey && document.body && !getZwoButton()) {
+          injectFallbackButton(resolveWorkout);
+        }
+      }, 10000);
     }
-  }, 10000);
+  }
+  const onCareerPage = /^\/app\/career\/[^/]+(?:\/edit\/[^/]+\/[^/]+)?\/?$/
+      .test(url.pathname);
+  updateCareerButton(onCareerPage);
+  if (key) {
+    modifyWorkoutButtons(resolveWorkout);
+  }
+}
+
+// The app can enter either route without a document load. MutationObserver
+// already batches DOM changes, so the selected action can appear on the
+// same render as the card, without a debounce delay or a network request.
+new MutationObserver(updatePageButtons).observe(document, {
+  childList: true,
+  subtree: true,
+  characterData: true,
+  attributes: true,
+  attributeFilter: ['href', 'disabled', 'aria-busy'],
 });
+window.addEventListener('popstate', updatePageButtons);
+browser.storage.onChanged.addListener((changes, area) => {
+  if (area === 'sync' && changes.options) {
+    careerWorkoutAction = sanitizeCareerWorkoutAction(
+        changes.options.newValue?.careerWorkoutAction);
+    updatePageButtons();
+  }
+});
+getOptions().then((options) => {
+  careerWorkoutAction ??= options.careerWorkoutAction;
+  updatePageButtons();
+}, (error) => {
+  console.log('Error reading options:', error);
+  careerWorkoutAction ??= sanitizeCareerWorkoutAction();
+  updatePageButtons();
+});
+updatePageButtons();

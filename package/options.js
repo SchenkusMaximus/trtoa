@@ -13,6 +13,7 @@ const ID = {
   ouConversion: 'ouConversion',
   ouConversionDesc: 'ouConversionDesc',
   pinOutsideSession: 'pinOutsideSession',
+  careerWorkoutAction: 'careerWorkoutAction',
   saveButton: 'save',
   restoreDefaultsButton: 'restoreDefaults',
 };
@@ -33,6 +34,7 @@ const defaultOptions = {
   rampConversion: 'none',
   ouConversion: 'strict',
   pinOutsideSession: false,
+  careerWorkoutAction: 'intervals',
 };
 
 
@@ -53,6 +55,9 @@ function sanitizeOptions(options) {
     options.ouConversion = defaultOptions.ouConversion;
   }
   options.pinOutsideSession = options.pinOutsideSession === true;
+  if (!['intervals', 'zwo', 'open'].includes(options.careerWorkoutAction)) {
+    options.careerWorkoutAction = defaultOptions.careerWorkoutAction;
+  }
   return options;
 }
 
@@ -70,6 +75,7 @@ async function saveOptions() {
       ouConversion: document.getElementById(ID.ouConversion).value,
       pinOutsideSession:
           document.getElementById(ID.pinOutsideSession).checked,
+      careerWorkoutAction: document.getElementById(ID.careerWorkoutAction).value,
     };
   }
 
@@ -106,6 +112,8 @@ async function restoreOptions() {
     document.getElementById(ID.ouConversion).value = options.ouConversion;
     document.getElementById(ID.pinOutsideSession).checked =
         options.pinOutsideSession;
+    document.getElementById(ID.careerWorkoutAction).value =
+        options.careerWorkoutAction;
     document.getElementById(ID.rampConversion)
         .dispatchEvent(new Event('change'));
     document.getElementById(ID.ouConversion).

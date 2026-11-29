@@ -34,7 +34,7 @@
   "content_scripts": [{
     "js": ["zwo.js"],
     "css": ["zwo.css"],
-    "matches": ["https://www.trainerroad.com/app/cycling/workouts/*"],
+    "matches": ["https://www.trainerroad.com/app/*"],
     "run_at": "document_start"
   }],
 
